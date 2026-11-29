@@ -62,10 +62,6 @@ namespace Simph.Core.Platform
             }
         }
 
-        /// <summary>The lab's MB-E-6DOF/12/1000, from the MBC's geometry.xml.</summary>
-        public static HexapodGeometry MoogMbE6Dof { get; } =
-            new HexapodGeometry(0.7874, 0.1016, 0.5715, 0.1016, 0.47752);
-
         /// <summary>Vertical distance between the joint planes with the platform settled.</summary>
         public double SettledJointSeparationMetres { get; }
 

@@ -13,7 +13,7 @@ namespace Simph.Core.Tests;
 
 public class MotionValidatorTests
 {
-    private static MotionValidator Validator() => new MotionValidator(MotionEnvelope.MoogMbE6Dof);
+    private static MotionValidator Validator() => new MotionValidator(LabSetup.Envelope);
 
     private static ValidationIssue? IssueFor(ValidationResult result, Axis axis, string check) =>
         result.Issues.SingleOrDefault(i => i.Axis == axis && i.Check == check);
@@ -37,7 +37,7 @@ public class MotionValidatorTests
     public void The_intended_stimulus_uses_about_half_the_acceleration_available()
     {
         var plan = LabSetup.Intended();
-        double fraction = plan.PeakAcceleration.Surge / MotionEnvelope.MoogMbE6Dof[Axis.Surge].MaxAcceleration;
+        double fraction = plan.PeakAcceleration.Surge / LabSetup.Envelope[Axis.Surge].MaxAcceleration;
 
         Assert.InRange(fraction, 0.50, 0.60);
     }
@@ -72,7 +72,7 @@ public class MotionValidatorTests
         Assert.Null(IssueFor(result, Axis.Sway, "acceleration"));
 
         var plan = LabSetup.Commanded();
-        double fraction = plan.PeakAcceleration.Sway / MotionEnvelope.MoogMbE6Dof[Axis.Sway].MaxAcceleration;
+        double fraction = plan.PeakAcceleration.Sway / LabSetup.Envelope[Axis.Sway].MaxAcceleration;
         Assert.InRange(fraction, 0.20, 0.30);
     }
 
@@ -235,7 +235,7 @@ public class MotionValidatorTests
     [Fact]
     public void Refuses_a_command_that_overshoots_the_travel_limit()
     {
-        double limit = MotionEnvelope.MoogMbE6Dof[Axis.Surge].MaxPosition;
+        double limit = LabSetup.Envelope[Axis.Surge].MaxPosition;
         var plan = new MotionPlan(
             Pose6.Translation(surge: limit - LabSetup.Distance, sway: 0, heave: -0.22),
             Pose6.Translation(surge: limit, sway: 0, heave: -0.22),

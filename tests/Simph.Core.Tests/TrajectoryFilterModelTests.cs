@@ -140,8 +140,8 @@ public class TrajectoryFilterModelTests
     // --------------------------------------------------------- the compensation
 
     private static CompensatedMotion Compensated(MotionPlan plan, double driveLagSeconds) =>
-        new CompensatedMotion(plan, new PlatformModel(PlatformModel.MoogMbE6Dof.FilterAcceleration,
-            TimeSpan.FromSeconds(driveLagSeconds), 0.0, HexapodGeometry.MoogMbE6Dof, Frame));
+        new CompensatedMotion(plan, new PlatformModel(LabSetup.FilterAcceleration,
+            TimeSpan.FromSeconds(driveLagSeconds), 0.0, LabSetup.Geometry, Frame));
 
     /// <summary>
     /// Sent through the same filter, the compensated command comes out as the plan
@@ -172,7 +172,7 @@ public class TrajectoryFilterModelTests
         var demand = Compensated(LabSetup.Intended(), DriveLagSeconds).Measure();
 
         Assert.True(demand.PeakAcceleration.Surge < Limit, $"{demand.PeakAcceleration.Surge:F3} m/s^2");
-        Assert.True(demand.PeakSpeed.Surge < MotionEnvelope.MoogMbE6Dof[Axis.Surge].MaxSpeed);
+        Assert.True(demand.PeakSpeed.Surge < LabSetup.Envelope[Axis.Surge].MaxSpeed);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 
 using Simph.Core.Geometry;
 using Simph.Core.Platform;
@@ -25,6 +26,25 @@ public class PlatformResponseTests
 
     private const int MovementStart = 100;
 
+    /// <summary>
+    /// The model as calibration 2026-11-25-drive describes it. That calibration
+    /// was fitted on the runs before this movement, which was not among them; so
+    /// this checks it on a movement it has not seen. Named rather than taken from
+    /// the current rig setup: a calibration file never changes once committed,
+    /// so neither does this test when a new calibration arrives.
+    /// </summary>
+    private static PlatformModel Calibrated()
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "calibrations", "2026-11-25-drive.json");
+        using var calibration = JsonDocument.Parse(File.ReadAllText(path));
+        var parameters = calibration.RootElement.GetProperty("parameters");
+
+        return new PlatformModel(LabSetup.FilterAcceleration,
+            TimeSpan.FromMilliseconds(parameters.GetProperty("driveLagMilliseconds").GetDouble()),
+            parameters.GetProperty("driveDirectShare").GetDouble(),
+            LabSetup.Geometry, LabSetup.Model.Frame);
+    }
+
     /// <summary>Data/movement-2026-11-25.csv: what was sent and what the platform reported, frame by frame.</summary>
     private static (Pose6[] sent, Pose6[] reported) Recorded()
     {
@@ -41,7 +61,7 @@ public class PlatformResponseTests
     /// <summary>Leg lengths, each less its value at rest before the movement.</summary>
     private static double[][] LegsFromRest(Pose6[] poses)
     {
-        var geometry = HexapodGeometry.MoogMbE6Dof;
+        var geometry = LabSetup.Geometry;
         var legs = poses.Select(p => geometry.LegLengths(p)).ToArray();
         var rest = Enumerable.Range(0, 6).Select(i => legs.Take(MovementStart).Average(l => l[i])).ToArray();
 
@@ -72,7 +92,7 @@ public class PlatformResponseTests
     {
         var (sent, reported) = Recorded();
 
-        var predicted = LegsFromRest(new PlatformResponse(PlatformModel.MoogMbE6Dof).Predict(sent));
+        var predicted = LegsFromRest(new PlatformResponse(Calibrated()).Predict(sent));
         var measured = LegsFromRest(reported);
 
         double sum = 0, worst = 0;
@@ -101,7 +121,7 @@ public class PlatformResponseTests
     {
         var (sent, reported) = Recorded();
 
-        double predicted = Reaches(new PlatformResponse(PlatformModel.MoogMbE6Dof).Predict(sent), fraction);
+        double predicted = Reaches(new PlatformResponse(Calibrated()).Predict(sent), fraction);
         double measured = Reaches(reported, fraction);
         _output.WriteLine($"{fraction:P0}: predicted {predicted:F1} ms, measured {measured:F1} ms");
 

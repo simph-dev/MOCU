@@ -24,8 +24,8 @@ public class PerLegCompensationTests
     /// about legs against axes alone; the share that arrives at once has its own tests.
     /// </summary>
     private static readonly PlatformModel PerLeg = new PlatformModel(
-        PlatformModel.MoogMbE6Dof.FilterAcceleration, TimeSpan.FromMilliseconds(96), 0.0,
-        HexapodGeometry.MoogMbE6Dof, PlatformModel.MoogMbE6Dof.Frame);
+        LabSetup.FilterAcceleration, TimeSpan.FromMilliseconds(96), 0.0,
+        LabSetup.Geometry, LabSetup.Model.Frame);
 
     private const int Before = 50;
     private const int After = 600;
@@ -94,7 +94,7 @@ public class PerLegCompensationTests
     public void A_forward_movement_is_compensated_with_the_tilt_measured_to_level_the_platform()
     {
         var plan = LabSetup.Intended();
-        var motion = new CompensatedMotion(plan, PlatformModel.MoogMbE6Dof);
+        var motion = new CompensatedMotion(plan, LabSetup.Model);
 
         var table = motion.Table();
         var halfway = table[(int)(plan.Duration.Ticks / 2 / table.Frame.Ticks)];

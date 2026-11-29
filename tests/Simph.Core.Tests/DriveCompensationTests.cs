@@ -24,9 +24,9 @@ public class DriveCompensationTests
 {
     /// <summary>The drives as fitted, standing in for the platform.</summary>
     private static readonly PlatformModel Fitted = new PlatformModel(
-        PlatformModel.MoogMbE6Dof.FilterAcceleration,
+        LabSetup.FilterAcceleration,
         TimeSpan.FromMilliseconds(107.4), 0.092,
-        HexapodGeometry.MoogMbE6Dof, TimeSpan.FromMilliseconds(1));
+        LabSetup.Geometry, TimeSpan.FromMilliseconds(1));
 
     /// <summary>The pure 96 ms lag the platform was compensated with until 2026-11-24.</summary>
     private static readonly PlatformModel PureLag96 = new PlatformModel(
@@ -213,7 +213,7 @@ public class DriveCompensationTests
     [InlineData(double.NaN)]
     public void A_direct_share_outside_zero_to_one_is_refused(double share)
     {
-        var model = PlatformModel.MoogMbE6Dof;
+        var model = LabSetup.Model;
 
         Assert.Throws<ArgumentOutOfRangeException>(() => new PlatformModel(model.FilterAcceleration,
             model.DriveLag, share, model.LegGeometry, model.Frame));

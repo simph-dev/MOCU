@@ -3,6 +3,7 @@ using System;
 using Simph.Core.Geometry;
 using Simph.Core.Motion;
 using Simph.Core.Motion.Compensation;
+using Simph.Core.Motion.Limits;
 using Simph.Core.Platform;
 using Simph.Core.Time;
 
@@ -44,6 +45,41 @@ public static class LabSetup
     public static readonly TimeSpan CommandInterval = TimeSpan.FromMilliseconds(1);
 
 
+    // The lab's platform, written out here rather than read from config/: the
+    // tests below are about the filter, the compensation and the validator, and
+    // should not change when a new calibration or limit is committed. These are
+    // the values of config/rig-setup.json and its calibrations as of 2026-11-26;
+    // RigSetupTests read the real files.
+
+    /// <summary>The MBC's geometry.xml.</summary>
+    public static readonly HexapodGeometry Geometry = new HexapodGeometry(0.7874, 0.1016, 0.5715, 0.1016, 0.47752);
+
+    /// <summary>ACC_LIM of the MBC's DOF trajectory filter (motionbase.xml).</summary>
+    public static readonly Pose6 FilterAcceleration =
+        new Pose6(roll: 1.75, pitch: 1.75, yaw: 1.75, surge: 2.0, sway: 2.0, heave: 2.0);
+
+    /// <summary>The trajectory filter, and the drives as calibration 2026-11-25-drive describes them.</summary>
+    public static readonly PlatformModel Model = new PlatformModel(
+        FilterAcceleration, TimeSpan.FromMilliseconds(107.4), 0.092, Geometry, TimeSpan.FromMilliseconds(1));
+
+    private const double Deg = Math.PI / 180.0;
+
+    /// <summary>
+    /// The lab's safety limits: positions and speeds from the data sheet,
+    /// accelerations at ACC_LIM, heave +/-0.178 m about neutral, and each leg
+    /// within the MBC's command stroke (0.02032-0.32004 m) beyond the retracted
+    /// length of calibration 2026-11-25-legs (0.71863 m).
+    /// </summary>
+    public static readonly MotionEnvelope Envelope = new MotionEnvelope(
+        roll:  new AxisLimits(-21 * Deg, 21 * Deg, 30 * Deg, 1.75),
+        pitch: new AxisLimits(-22 * Deg, 22 * Deg, 30 * Deg, 1.75),
+        yaw:   new AxisLimits(-22 * Deg, 22 * Deg, 40 * Deg, 1.75),
+        surge: new AxisLimits(-0.241, 0.259, 0.5, 2.0),
+        sway:  new AxisLimits(-0.259, 0.259, 0.5, 2.0),
+        heave: new AxisLimits(-0.398, -0.042, 0.3, 2.0),
+        legs: new LegLimits(Geometry, 0.71863 + 0.02032, 0.71863 + 0.32004));
+
+
     public static GaussianCdfProfile Profile() => new GaussianCdfProfile(Sigmas);
 
     /// <summary>
@@ -72,7 +108,7 @@ public static class LabSetup
 
     /// <summary>The plan with the filter and the drives compensated, frame by frame as the new system sends it.</summary>
     public static CommandTable Compensated(MotionPlan plan) =>
-        new CompensatedMotion(plan, PlatformModel.MoogMbE6Dof).Table();
+        new CompensatedMotion(plan, Model).Table();
 
     /// <summary>
     /// What the send loop puts out at each instant on the frame grid: the

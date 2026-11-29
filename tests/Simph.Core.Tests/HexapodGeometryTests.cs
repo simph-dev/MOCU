@@ -13,7 +13,7 @@ namespace Simph.Core.Tests;
 /// </summary>
 public class HexapodGeometryTests
 {
-    private static readonly HexapodGeometry Geometry = HexapodGeometry.MoogMbE6Dof;
+    private static readonly HexapodGeometry Geometry = LabSetup.Geometry;
 
     /// <summary>Retracted Actuator Length 0.71882 m.</summary>
     [Fact]
