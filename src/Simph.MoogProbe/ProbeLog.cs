@@ -63,6 +63,18 @@ namespace Simph.MoogProbe
             Console.WriteLine($"Log written to {_directory}");
         }
 
+        /// <summary>
+        /// Copies a file the run was made with (the rig setup, a calibration)
+        /// into the run's folder, so the folder says on its own which numbers
+        /// it ran with, even after the files in config/ have moved on.
+        /// </summary>
+        public void Keep(string path, string nameInRun)
+        {
+            string target = Path.Combine(_directory, nameInRun);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(path, target, overwrite: true);
+        }
+
         /// <summary>Adds a section to the summary, on screen and in the file.</summary>
         public void Append(string text)
         {

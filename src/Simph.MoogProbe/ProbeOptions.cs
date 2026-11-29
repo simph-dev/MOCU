@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 
@@ -42,6 +43,9 @@ namespace Simph.MoogProbe
         public Pose6 Neutral { get; private set; }
         public PlatformModel Model { get; private set; } = null!;
         public MotionEnvelope Envelope { get; private set; } = null!;
+
+        /// <summary>The calibration files the setup named, for the log.</summary>
+        public IReadOnlyList<CalibrationFile> Calibrations { get; private set; } = Array.Empty<CalibrationFile>();
 
         private IPEndPoint? _hostGiven, _mbcGiven;
         private double? _neutralHeaveGiven;
@@ -169,7 +173,12 @@ namespace Simph.MoogProbe
             $"{CopiesPerCommand} cop{(CopiesPerCommand == 1 ? "y" : "ies")} per command" +
             (Precompensate ? $", filter compensated, drive lag {DriveLagMilliseconds:F1} ms with {DriveDirectShare:P1} arriving at once compensated on the legs" : "") +
             Environment.NewLine +
-            $"host {Host}, mbc {Mbc}, setup {SetupPath}";
+            $"host {Host}, mbc {Mbc}, setup {SetupPath}" +
+            Environment.NewLine +
+            $"calibrations {string.Join(", ", Calibrations)}" +
+            (_driveLagGivenMilliseconds.HasValue || _driveDirectShareGiven.HasValue
+                ? "; the drive calibration overridden on the command line"
+                : "");
 
         /// <summary>
         /// Takes everything not given on the command line from the rig setup. Has
@@ -181,6 +190,7 @@ namespace Simph.MoogProbe
             Mbc = _mbcGiven ?? setup.Mbc;
             Neutral = _neutralHeaveGiven.HasValue ? Pose6.Translation(0, 0, _neutralHeaveGiven.Value) : setup.Neutral;
             Envelope = setup.Envelope;
+            Calibrations = setup.Calibrations;
 
             var model = setup.Model;
             var lag = _driveLagGivenMilliseconds.HasValue ? TimeSpan.FromMilliseconds(_driveLagGivenMilliseconds.Value) : model.DriveLag;

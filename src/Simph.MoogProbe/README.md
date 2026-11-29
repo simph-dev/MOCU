@@ -38,10 +38,16 @@ build/Simph.MoogProbe/bin/Debug/net8.0/win-x64/Simph.MoogProbe.exe
 
 Run it with no arguments for the full option list.
 
-The platform itself - the MBC's address, how the machine responds to a command,
-the leg geometry and the lab's safety limits - comes from `config/rig-setup.json`,
-which the build copies next to the executable. Edit the one in `config/`; the
-command-line options only override it for a single run.
+The platform itself - the MBC's address, its configuration (trajectory filter,
+leg geometry) and the lab's safety limits - comes from `config/rig-setup.json`.
+What was measured - how the drives follow a command, the retracted leg length -
+comes from the calibration files it names in `config/calibrations/`, one file per
+calibration, never edited once committed: a new calibration is a new file and a
+new name in the setup. A calibration records the MBC configuration it was
+measured with and is refused if the setup's differs. The build copies all of
+them next to the executable; edit the ones in `config/`. The command-line
+options only override them for a single run. Each run's log folder keeps a copy
+of the setup and calibrations it ran with, and `summary.txt` names them.
 
 ## Order to run things
 

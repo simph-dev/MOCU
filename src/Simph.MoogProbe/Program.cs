@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 
@@ -305,6 +306,10 @@ namespace Simph.MoogProbe
             var received = link.Received.ToArray();
 
             var log = new ProbeLog(options.LogRoot, options.Label);
+
+            log.Keep(options.SetupPath, "rig-setup.json");
+            foreach (var calibration in options.Calibrations)
+                log.Keep(calibration.Path, Path.Combine("calibrations", Path.GetFileName(calibration.Path)));
 
             log.Write(sent, received, loop.SlotsDropped, options.Header,
                 link.DatagramCount, link.FirstUnparsed);
