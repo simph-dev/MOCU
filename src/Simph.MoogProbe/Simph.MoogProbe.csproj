@@ -41,8 +41,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The rig setup sits next to the exe; edit the copy in config/, not this one. -->
+    <!-- The rig setup and its calibrations sit next to the exe; edit the copies in config/, not these. -->
     <None Include="..\..\config\rig-setup.json" Link="rig-setup.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\config\calibrations\*.json" Link="calibrations\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

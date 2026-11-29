@@ -1,7 +1,10 @@
-// The lab's motion platform: what the machine is, how it responds, and what the
-// lab allows it to do. Edited by the developer only; not shown in the
-// researchers' settings. Units: metres and radians, per second and per second
-// squared, unless a name says otherwise.
+// The lab's motion platform: how the MBC is configured, which calibrations are
+// in use, and what the lab allows the platform to do. Edited by the developer
+// only; not shown in the researchers' settings. Units: metres and radians, per
+// second and per second squared, unless a name says otherwise.
+//
+// What is measured lives in calibrations/, one file per calibration, never
+// edited once committed. A new calibration is a new file and a new name below.
 {
   "name": "Moog MB-E-6DOF/12/1000",
 
@@ -13,19 +16,11 @@
   // MBC's DOF heave: measured from the settled position, negative upwards.
   "neutral": { "surge": 0.0, "sway": 0.0, "heave": -0.22, "roll": 0.0, "pitch": 0.0, "yaw": 0.0 },
 
-  // What the machine does to a command. Has to match the MBC's configuration:
-  // if a technician changes ACC_LIM, change it here too.
-  "model": {
+  // Copied from the MBC's own configuration files. If a technician changes them,
+  // change them here too: a calibration measured with other values is refused.
+  "mbcConfiguration": {
     // motionbase.xml, DOF Trajectory Filter: ACC_LIM per axis.
     "filterAcceleration": { "surge": 2.0, "sway": 2.0, "heave": 2.0, "roll": 1.75, "pitch": 1.75, "yaw": 1.75 },
-
-    // On each leg driveDirectShare of a command arrives at once and the rest
-    // follows a first-order lag of driveLagMilliseconds. Fitted on the leg
-    // lengths of the movement runs of 2026-11-24 and -25. A pure lag (the 96 ms
-    // of 2026-11-02) ends the movement about 40 ms late. Leaving the share out
-    // describes a pure lag.
-    "driveLagMilliseconds": 107.4,
-    "driveDirectShare": 0.092,
 
     // geometry.xml: Base and Platform Radial and Transverse Offsets; the joint
     // planes are 0.47752 m apart with the platform settled. Reproduces the
@@ -39,9 +34,20 @@
     }
   },
 
+  // The calibrations in use, by file, relative to this file.
+  //   drive: how each leg follows a command (lag and the share arriving at once).
+  //   legs:  the length of a fully retracted leg, against which the MBC counts
+  //          stroke; needed by safetyLimits.legs.
+  "calibrations": {
+    "drive": "calibrations/2026-11-25-drive.json",
+    "legs": "calibrations/2026-11-25-legs.json"
+  },
+
   // What the lab allows. A movement outside these is refused before anything is
-  // sent. Positions and speeds from the data sheet; accelerations set equal to
-  // ACC_LIM, since nothing past it can be delivered as asked. Heave is the data
+  // sent. Positions and speeds from the data sheet (its speeds are stricter than
+  // the MBC's VEL_LIM, 1.27 m/s on X and Y); accelerations set equal to ACC_LIM,
+  // the sheet allowing far more (0.6 G on surge and sway), since nothing past
+  // ACC_LIM can be delivered as asked. Heave is the data
   // sheet's +/-0.178 m about neutral (-0.22), which is mid-stroke: the actuator
   // length limits put the legs' ends at -0.411 and -0.029. Each bound holds with
   // the other axes at neutral only. A null min or max leaves that bound unchecked.
@@ -53,14 +59,14 @@
     "pitch": { "minDegrees": -22, "maxDegrees": 22, "speedDegrees": 30, "acceleration": 1.75 },
     "yaw":   { "minDegrees": -22, "maxDegrees": 22, "speedDegrees": 40, "acceleration": 1.75 },
 
-    // Each leg, joint to joint: fully retracted it is retractedLength (measured
-    // 2026-11-25 against the MBC's reported leg lengths; the MBC's own figure is
-    // 0.71882), and the MBC limits each leg's command to minStroke..maxStroke
-    // beyond that (geometry.xml, Limits > Length (Command), read 2026-11-26).
-    // The limits per axis hold with the other axes at neutral only; this catches
-    // combinations. It is also stricter than the data sheet: sway 0.25 at
-    // neutral needs 0.331 m of stroke, so the sheet's +/-0.259 m sideways is not
-    // reachable at neutral heave here. Leaving it out leaves the legs unchecked.
-    "legs": { "retractedLength": 0.71863, "minStroke": 0.02032, "maxStroke": 0.32004 }
+    // Each leg's stroke beyond fully retracted (the legs calibration): the MBC
+    // limits each leg's command to minStroke..maxStroke (geometry.xml, Limits >
+    // Length (Command), read 2026-11-26; it faults past 0.01778-0.32258, of a
+    // full stroke of 0.34036). The limits per axis hold with the other axes at
+    // neutral only; this catches combinations. It is also stricter than the
+    // data sheet: sway 0.25 at neutral needs 0.331 m of stroke, so the sheet's
+    // +/-0.259 m sideways is not reachable at neutral heave here. Leaving it out
+    // leaves the legs unchecked.
+    "legs": { "minStroke": 0.02032, "maxStroke": 0.32004 }
   }
 }

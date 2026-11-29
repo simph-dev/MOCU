@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "2026-11-25-legs",
+  "kind": "legs",
+  "machine": "Moog MB-E-6DOF/12/1000",
+  "summary": "Joint-to-joint length of a fully retracted leg, against which the MBC counts each leg's stroke: 0.71863 m.",
+  "measuredOn": ["2026-11-25"],
+  "measuredBy": "Levael",
+  "chairLoad": "empty chair",
+
+  "measuredWith": {
+    "mbcFirmware": "CA90430 5.0.1.9",
+    "geometry": {
+      "baseRadial": 0.7874,
+      "baseTransverse": 0.1016,
+      "platformRadial": 0.5715,
+      "platformTransverse": 0.1016,
+      "settledJointSeparation": 0.47752
+    }
+  },
+
+  "model": "For each leg: length from the geometry above at the MBC's DOF feedback pose = retractedJointLength + the stroke the MBC reports for that leg.",
+
+  "parameters": {
+    "retractedJointLengthMetres": 0.71863
+  },
+
+  "fit": {
+    "method": "Mean of (geometry length - reported stroke) over every engaged reply, per leg; the parameter is the mean over the six legs.",
+    "tool": "legcheck (not in git; frozen copy: Documentation/Internal (not tracked)/calibration-sources/2026-11-25-legs/)",
+    "toolSourceSha256": "e30682ae2e99a36a75990804d53711b55f99920dbbed855529e81ea484750355",
+    "builtAgainstCommit": "a17683a1fd99ab81283733543c4c931f30e1b259",
+    "reproducedOn": "2026-11-29: the same output"
+  },
+
+  "residuals": {
+    "perLegRetractedLengthMetres": { "A": 0.718635, "B": 0.718621, "C": 0.718628, "D": 0.718632, "E": 0.718623, "F": 0.718632 },
+    "perLegRmsMicrometres": { "A": 10.6, "B": 8.0, "C": 5.5, "D": 6.6, "E": 8.3, "F": 10.2 },
+    "allLegsRmsMicrometres": 8.41,
+    "withRotationSignsFlippedRmsMicrometres": { "roll": 15.22, "pitch": 28.88, "yaw": 40.91 },
+    "engagedReplies": 122282
+  },
+
+  "data": [
+    { "logFolder": "2026-11-25_17-58-03_move-1000send-1000declared-1.00s-feedbackD0-precomp-lag107legs-lead9.3",
+      "sentCsvSha256": "fa5d7b851fe9c4ac85521b820c2662569941b88ca9474dd85cc3c042aea0795e",
+      "receivedCsvSha256": "dab5a9004ae85056406b0ec9deb59916ad4049ebbcd06c4f4e3c3558af73f2df" },
+    { "logFolder": "2026-11-25_17-58-37_move-1000send-1000declared-1.00s-feedbackD0-precomp-lag107legs-lead9.3",
+      "sentCsvSha256": "c3d60b443fbd662650bd1ae913c2d11a0ea969a35aee17ce28c3de265485aa38",
+      "receivedCsvSha256": "0c650d74aa9ef4d4bdff687293885e191783ca0b188eb4e583ef006dddeca97b" },
+    { "logFolder": "2026-11-25_17-59-11_move-1000send-1000declared-1.00s-feedbackD0-precomp-lag107legs-lead9.3",
+      "sentCsvSha256": "c101fe04493c4d616004c197faef91ace54fc57962607163f588f6711b310555",
+      "receivedCsvSha256": "1ba3919a92ababc9ea7f818c2d76a79c79e0bd860b798bc546931d66487a4f7e" },
+    { "logFolder": "2026-11-25_17-59-46_move-1000send-1000declared-1.00s-feedbackD0-precomp-lag107legs-lead9.3",
+      "sentCsvSha256": "4f358f59e9e3374af2ccbad0800b78ddcad6f43659e1d40c68eb3c698e54d563",
+      "receivedCsvSha256": "4ba31335abb2cc280352703744724fb86569f93d9833c33a2c9a7e6be10e9ee6" },
+    { "logFolder": "2026-11-25_18-00-25_move-1000send-1000declared-2.00s-feedbackD0-precomp-lag107legs-lead9.3",
+      "sentCsvSha256": "5ec31228920b8c33cc0b3b7b9cc61cae7980b0bf7554b9c13724181065de18bc",
+      "receivedCsvSha256": "d2d8bd18844c66425dc494b7c2e0b72f9871a454b261858a82c7ba712c66df63" },
+    { "logFolder": "2026-11-25_18-01-31_move-1000send-1000declared-10.00s-feedbackD0",
+      "sentCsvSha256": "c8f1cebd0c63d03efc89e0386c27052166f397d4cf2a27298653e1244981c3f6",
+      "receivedCsvSha256": "5cfcac4f87659d2c73850dd302ddc34c1d1b270cb65a6b77765d46326d9f7ecc" }
+  ],
+
+  "notes": [
+    "The MBC's own figure for the retracted length is 0.71882 m (geometry.xml); against our geometry its reported leg lengths put it 0.19 mm shorter. The leg limits are set on this value, so they sit where the MBC applies them.",
+    "MBC actuators A-F are our legs 1, 4, 5, 2, 3, 0 (HexapodGeometry's numbering): each actuator's stroke tracks one of our legs to within 47-77 um and every other leg by more than 50 mm.",
+    "The same data confirm the rotation signs of HexapodGeometry: flipping roll, pitch or yaw raises the residual from 8 um to 15-41 um.",
+    "The runs are every movement run of 2026-11-25 17:58-18:02 with feedback D0 (leg lengths in each reply): six runs, movements of 1, 2 and 10 s."
+  ]
+}
