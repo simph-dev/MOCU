@@ -1,0 +1,10 @@
+<Project>
+
+  <!-- Same as src/Directory.Build.props: bin/ and obj/ go to build/, not next to the sources. -->
+
+  <PropertyGroup>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../build/$(MSBuildProjectName)/bin/</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../build/$(MSBuildProjectName)/obj/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+
+</Project>

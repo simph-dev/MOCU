@@ -29,6 +29,7 @@ go to `Documentation/Internal (not tracked)/`.
   calibrations, and a simulated MBC. Shared by the probe and the daemon; never in Unity.
 - `src/Simph.MoogProbe` - console host that talks to the platform and measures it. Run
   order and safety: `src/Simph.MoogProbe/README.md`.
+- `tools/` - the analysis code behind the calibrations; the logs stay out of git.
 - `tests/Simph.Core.Tests` - xunit. Build and test from the repo root:
   `dotnet build Simph.sln`, `dotnet test Simph.sln`.
 - `MOCU-RealisticGraphicsRelated` - the live Unity project (HDRP, Unity 6000.6.10f1 on

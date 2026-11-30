@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Simph.Core\Simph.Core.csproj" />
+    <ProjectReference Include="..\..\src\Simph.Moog\Simph.Moog.csproj" />
+    <Compile Include="..\Lab.cs" />
+  </ItemGroup>
+
+</Project>
