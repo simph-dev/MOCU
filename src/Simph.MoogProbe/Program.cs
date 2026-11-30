@@ -284,11 +284,19 @@ namespace Simph.MoogProbe
                     $"  [{sequencer!.ScheduleTime(due).TotalSeconds:F3}s] {what}" +
                     $"   state {link.LatestState?.ToString() ?? "no reply yet"}, responses {link.ResponseCount}"));
 
+            Timestamp? runStarted = null;
+            var stopAfter = options.StopAfterSeconds.HasValue
+                ? TimeSpan.FromSeconds(options.StopAfterSeconds.Value)
+                : (TimeSpan?)null;
+
             loop.Run((slot, at) =>
             {
                 due = at;
+                runStarted ??= at;
 
-                var step = sequencer.Next(link.LatestState, at, Volatile.Read(ref stopRequests) > 0);
+                bool stop = Volatile.Read(ref stopRequests) > 0 || at - runStarted.Value >= stopAfter;
+
+                var step = sequencer.Next(link.LatestState, at, stop);
 
                 if (step.Finished)
                     return false;

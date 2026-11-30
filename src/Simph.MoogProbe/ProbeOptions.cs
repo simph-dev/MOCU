@@ -100,6 +100,14 @@ namespace Simph.MoogProbe
         public double DitherMetres { get; private set; }
 
         public double DitherHz { get; private set; } = 0.5;
+
+        /// <summary>
+        /// Asks to stop this long after the run starts, as Ctrl+C would. For
+        /// finding out what the MBC does with a stop at a given stage, such as
+        /// halfway through rising to engage, at a moment that can be repeated.
+        /// </summary>
+        public double? StopAfterSeconds { get; private set; }
+
         public double DwellSeconds { get; private set; } = 1.0;
         public int Repeats { get; private set; } = 1;
 
@@ -167,12 +175,16 @@ namespace Simph.MoogProbe
                 : "") +
             (Precompensate && DriveDirectShare > 0
                 ? "-direct" + DriveDirectShare.ToString("F3", CultureInfo.InvariantCulture)
+                : "") +
+            (StopAfterSeconds.HasValue
+                ? "-stopafter" + StopAfterSeconds.Value.ToString("F1", CultureInfo.InvariantCulture) + "s"
                 : "");
 
         public string Header =>
             $"phase {Phase}, sending {Rate} packets/s, declaring {StatusResponseWord.Describe(StatusWord)}, " +
             $"{CopiesPerCommand} cop{(CopiesPerCommand == 1 ? "y" : "ies")} per command" +
             (Precompensate ? $", filter compensated, drive lag {DriveLagMilliseconds:F1} ms with {DriveDirectShare:P1} arriving at once compensated on the legs" : "") +
+            (StopAfterSeconds.HasValue ? $", stop asked {StopAfterSeconds.Value:F1} s after the start" : "") +
             Environment.NewLine +
             $"host {Host}, mbc {Mbc}, setup {SetupPath}" +
             Environment.NewLine +
@@ -244,6 +256,7 @@ namespace Simph.MoogProbe
                         case "--drive-direct": options._driveDirectShareGiven = Number(value); break;
                         case "--setup": options.SetupPath = value; break;
                         case "--dwell": options.DwellSeconds = Number(value); break;
+                        case "--stop-after": options.StopAfterSeconds = Number(value); break;
                         case "--repeats": options.Repeats = int.Parse(value, CultureInfo.InvariantCulture); break;
                         case "--distance": options.Distance = Number(value); break;
                         case "--heading": options.HeadingDegrees = Number(value); break;
@@ -371,6 +384,8 @@ namespace Simph.MoogProbe
                              holding, so each set-point is distinguishable in
                              the recorder (default 0, off)
   --dither-hz F              its frequency (default 0.5)
+  --stop-after S             ask to stop S seconds after the run starts, as Ctrl+C
+                             would (e.g. 10 lands halfway up the engage)
   --dwell S                  hold at each end of a movement (default 1)
   --repeats N                out-and-back cycles (default 1)
   --distance M               metres travelled (default 0.13)
