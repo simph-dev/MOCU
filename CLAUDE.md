@@ -29,6 +29,8 @@ go to `Documentation/Internal (not tracked)/`.
   calibrations, and a simulated MBC. Shared by the probe and the daemon; never in Unity.
 - `src/Simph.MoogProbe` - console host that talks to the platform and measures it. Run
   order and safety: `src/Simph.MoogProbe/README.md`.
+- `src/Simph.Motion` - the motion daemon Unity will talk to over loopback TCP, and a
+  console client: `src/Simph.Motion/README.md`.
 - `src/Simph.MotionLink` - both ends of the link to the daemon (TCP client, frames, the
   telemetry ring's writer and reader). Same limits as Core: Unity compiles it too, as
   the local package `com.simph.motionlink`.

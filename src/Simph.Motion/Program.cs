@@ -1,0 +1,260 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Threading;
+
+using Simph.Core.Geometry;
+using Simph.Core.MotionProtocol;
+using Simph.Core.Time;
+
+using Simph.Moog;
+using Simph.Moog.Protocol;
+using Simph.Moog.Simulation;
+using Simph.MotionLink;
+
+namespace Simph.Motion
+{
+    public static class Program
+    {
+        /// <summary>The loopback port clients connect to unless told otherwise.</summary>
+        public const int DefaultPort = MotionClient.DefaultPort;
+
+        private const string Usage =
+@"Simph.Motion - the motion daemon: streams to the MBC at 1 kHz and takes movements
+from one client (Unity, or the console client below) over loopback TCP.
+
+  Simph.Motion [options]           run the daemon
+  Simph.Motion client [--port N]   console client: engage, park, stop, move, back, status, quit
+
+Options:
+  --setup FILE   rig setup (default rig-setup.json next to the exe)
+  --port N       client port on 127.0.0.1 (default 47210)
+  --logs DIR     where each run's folder goes (default motion-logs)
+  --fake-mbc     talk to a simulated MBC on loopback instead of the platform
+  --quiet        do not echo events.log to the console
+  --run-seconds S  park if up and exit after S seconds, for unattended checks
+
+Every slot also goes into the shared memory ""Simph.Motion.Telemetry"" for Unity.
+Ctrl+C parks the platform if it is up (back to neutral first) and exits once it
+is down; a second Ctrl+C drops the stream, and the MBC parks by itself after its
+timeout.";
+
+        public static int Main(string[] args)
+        {
+            if (args.Contains("--help") || args.Contains("-h"))
+            {
+                Console.WriteLine(Usage);
+                return 0;
+            }
+
+            int port = DefaultPort;
+            string setupPath = RigSetup.DefaultPath;
+            string logs = "motion-logs";
+            bool fake = false, quiet = false, client = false;
+            double? runSeconds = null;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                switch (args[i])
+                {
+                    case "client": client = true; break;
+                    case "--fake-mbc": fake = true; break;
+                    case "--quiet": quiet = true; break;
+                    case "--port": port = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                    case "--setup": setupPath = args[++i]; break;
+                    case "--logs": logs = args[++i]; break;
+                    case "--run-seconds": runSeconds = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                    default:
+                        Console.Error.WriteLine($"Unknown argument {args[i]}.");
+                        Console.Error.WriteLine(Usage);
+                        return 2;
+                }
+            }
+
+            RigSetup setup;
+            try
+            {
+                setup = RigSetup.Load(setupPath);
+            }
+            catch (Exception unreadable) when (unreadable is IOException || unreadable is FormatException ||
+                                               unreadable is System.Text.Json.JsonException || unreadable is ArgumentException)
+            {
+                Console.Error.WriteLine($"Cannot read the rig setup {setupPath}: {unreadable.Message}");
+                return 2;
+            }
+
+            return client ? ConsoleClient.Run(port, setup) : RunDaemon(setup, port, logs, fake, quiet, runSeconds);
+        }
+
+        private static int RunDaemon(RigSetup setup, int port, string logs, bool fake, bool quiet, double? runSeconds)
+        {
+            // High for this process only (architecture D5): other processes keep
+            // their priorities, unlike MOCU-MoogControl's SystemOptimizer, which
+            // lowered theirs.
+            try
+            {
+                System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.High;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                Console.WriteLine("could not raise the process priority; running at normal priority");
+            }
+
+            var clock = new SystemClock();
+            FakeMbcServer? fakeMbc = null;
+
+            var host = setup.Host;
+            var mbc = setup.Mbc;
+
+            if (fake)
+            {
+                fakeMbc = new FakeMbcServer(new IPEndPoint(IPAddress.Loopback, 0), clock);
+                host = new IPEndPoint(IPAddress.Loopback, 0);
+                mbc = fakeMbc.EndPoint;
+            }
+
+            string folder = Path.Combine(logs, $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}{(fake ? "_fake-mbc" : "")}");
+
+            // Leg lengths, DOF and actuator data in every reply, as in the calibration runs.
+            uint statusWord = StatusResponseWord.Build(1000,
+                StatusResponseWord.FeedbackLength | StatusResponseWord.FeedbackDof | StatusResponseWord.FeedbackActuator);
+
+            using var daemon = new MotionDaemon(new DaemonOptions(setup, host, mbc, port, folder, statusWord, echoEvents: !quiet));
+
+            int interrupts = 0;
+            Console.CancelKeyPress += (_, e) =>
+            {
+                e.Cancel = true;
+                if (Interlocked.Increment(ref interrupts) == 1) daemon.RequestShutdown();
+                else daemon.DropStream();
+            };
+
+            Console.WriteLine($"Simph.Motion: clients on 127.0.0.1:{daemon.ClientPort}, log {Path.GetFullPath(folder)}");
+            if (runSeconds.HasValue)
+            {
+                using var timer = new Timer(_ => daemon.RequestShutdown(), null, TimeSpan.FromSeconds(runSeconds.Value), Timeout.InfiniteTimeSpan);
+                daemon.WaitUntilStopped();
+            }
+            else
+            {
+                daemon.WaitUntilStopped();
+            }
+
+            fakeMbc?.Dispose();
+            return 0;
+        }
+    }
+
+
+    /// <summary>
+    /// A console client for driving the daemon by hand: engage, park, stop, and
+    /// movements from wherever the platform holds. Every movement still goes
+    /// through the daemon's checks.
+    /// </summary>
+    public static class ConsoleClient
+    {
+        public static int Run(int port, RigSetup setup)
+        {
+            using var client = new MotionClient(port);
+            var clock = new SystemClock();
+            int nextId = 1;
+            var printer = new Thread(() => Print(client)) { IsBackground = true };
+            printer.Start();
+
+            Console.WriteLine("commands: engage | park | stop | status | wait seconds | move [headingDeg] [distanceM] [seconds] | back [seconds] | quit");
+
+            while (true)
+            {
+                // A byte order mark arrives with the first line when the script is piped from PowerShell.
+                var words = (Console.ReadLine() ?? "quit").TrimStart('﻿').Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (words.Length == 0) continue;
+
+                double Arg(int i, double fallback) =>
+                    words.Length > i ? double.Parse(words[i], CultureInfo.InvariantCulture) : fallback;
+
+                var from = client.LastStatus?.Pose ?? setup.Neutral;
+
+                switch (words[0])
+                {
+                    case "quit": return 0;
+                    case "engage": client.Send(new EngageRequest()); break;
+                    case "park": client.Send(new ParkRequest()); break;
+                    case "stop": client.Send(new StopRequest()); break;
+                    case "status": Console.WriteLine(Describe(client.LastStatus)); break;
+                    case "wait": Thread.Sleep(TimeSpan.FromSeconds(Arg(1, 1.0))); break;
+
+                    case "move":
+                    {
+                        double heading = Arg(1, 16.0) * Math.PI / 180.0;
+                        double distance = Arg(2, 0.13);
+                        var to = from + Pose6.Translation(distance * Math.Cos(heading), distance * Math.Sin(heading), 0);
+                        Move(client, clock, nextId++, from, to, Arg(3, 1.0));
+                        break;
+                    }
+
+                    case "back":
+                        Move(client, clock, nextId++, from, setup.Neutral, Arg(1, 1.0));
+                        break;
+
+                    default:
+                        Console.WriteLine("?");
+                        break;
+                }
+            }
+        }
+
+        private static void Move(MotionClient client, IClock clock, int id, Pose6 from, Pose6 to, double seconds)
+        {
+            client.Send(new PrepareRequest(id, from, to, TimeSpan.FromSeconds(seconds), 3.0));
+
+            // Prepared or refused; the printer shows either.
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+            while (DateTime.UtcNow < deadline)
+            {
+                var status = client.LastStatus;
+                if (status != null && status.PreparedMovementId == id)
+                {
+                    client.Send(new StartRequest(id, clock.Now + TimeSpan.FromMilliseconds(100)));
+                    return;
+                }
+
+                Thread.Sleep(5);
+            }
+
+            Console.WriteLine($"movement {id} was not prepared; not started");
+        }
+
+        private static void Print(MotionClient client)
+        {
+            string last = string.Empty;
+
+            foreach (var message in client.Received.GetConsumingEnumerable())
+            {
+                string line = message is StatusReport status ? Describe(status) : Describe(message);
+                if (message is StatusReport && line == last) continue;
+
+                Console.WriteLine(line);
+                if (message is StatusReport) last = line;
+            }
+        }
+
+        private static string Describe(Message? message)
+        {
+            switch (message)
+            {
+                case null: return "no status yet";
+                case StatusReport s: return $"[{s.State}] {s.Detail}";
+                case PreparedReply m: return $"prepared {m.MovementId}";
+                case StartedReply m: return $"started {m.MovementId}";
+                case RefusedReply m: return $"refused {m.Request} {m.MovementId}: {m.Reason}";
+                case MovementDoneReport m:
+                    return $"done {m.MovementId}: completed {m.Completed}; 10/50/90% at " +
+                           $"{m.Platform10Milliseconds:F0}/{m.Platform50Milliseconds:F0}/{m.Platform90Milliseconds:F0} ms; " +
+                           $"bend {m.BendMillimetres:F2} mm; end {m.EndErrorMillimetres:F2} mm; model rms {m.ModelRmsMillimetres:F2} mm";
+                default: return message.Type.ToString();
+            }
+        }
+    }
+}

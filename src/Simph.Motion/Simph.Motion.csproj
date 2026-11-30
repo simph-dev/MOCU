@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The motion daemon: the only process that moves the platform. It runs the
+    1 kHz command stream to the MBC, takes movements from Unity over loopback
+    TCP, checks every movement before it can start, and holds or parks the
+    platform by itself when Unity goes away. A separate process so that Unity's
+    garbage collector, a breakpoint or a crash in the Editor cannot stop the
+    stream while someone sits in the chair.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <LangVersion>10.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AssemblyName>Simph.Motion</AssemblyName>
+    <RootNamespace>Simph.Motion</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <!-- As in the probe: server GC keeps collections off the send thread's critical path. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Simph.Core\Simph.Core.csproj" />
+    <ProjectReference Include="..\Simph.Moog\Simph.Moog.csproj" />
+    <ProjectReference Include="..\Simph.MotionLink\Simph.MotionLink.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The rig setup and its calibrations sit next to the exe; edit the copies in config/, not these. -->
+    <None Include="..\..\config\rig-setup.json" Link="rig-setup.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\config\calibrations\*.json" Link="calibrations\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
