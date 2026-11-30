@@ -38,6 +38,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Simph.Core\Simph.Core.csproj" />
+    <ProjectReference Include="..\Simph.Moog\Simph.Moog.csproj" />
   </ItemGroup>
 
   <ItemGroup>

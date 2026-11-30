@@ -8,7 +8,7 @@ using Simph.Core.Geometry;
 using Simph.Core.Motion.Limits;
 using Simph.Core.Platform;
 
-namespace Simph.MoogProbe
+namespace Simph.Moog
 {
     /// <summary>
     /// The lab's platform as described by config/rig-setup.json and the
@@ -56,6 +56,19 @@ namespace Simph.MoogProbe
         /// and config/calibrations/ beside it.
         /// </summary>
         public static string DefaultPath => Path.Combine(AppContext.BaseDirectory, "rig-setup.json");
+
+        /// <summary>"IP" or "IP:PORT", as the setup and the command lines write an address.</summary>
+        public static IPEndPoint ParseEndPoint(string value, int defaultPort)
+        {
+            int colon = value.LastIndexOf(':');
+
+            if (colon < 0)
+                return new IPEndPoint(IPAddress.Parse(value), defaultPort);
+
+            return new IPEndPoint(
+                IPAddress.Parse(value.Substring(0, colon)),
+                int.Parse(value.Substring(colon + 1), System.Globalization.CultureInfo.InvariantCulture));
+        }
 
         public static RigSetup Load(string path)
         {
@@ -122,8 +135,8 @@ namespace Simph.MoogProbe
 
             return new RigSetup(
                 name,
-                ProbeOptions.ParseEndPoint(Text(root, "host"), 16386),
-                ProbeOptions.ParseEndPoint(Text(root, "mbc"), 16384),
+                ParseEndPoint(Text(root, "host"), 16386),
+                ParseEndPoint(Text(root, "mbc"), 16384),
                 ReadPose(Field(root, "neutral")),
                 model,
                 new MotionEnvelope(

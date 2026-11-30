@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 using Simph.Core.Geometry;
 using Simph.Core.Motion.Compensation;
 using Simph.Core.Motion.Limits;
-using Simph.MoogProbe;
+using Simph.Moog;
 
 using Xunit;
 

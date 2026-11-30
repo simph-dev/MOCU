@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
+using Simph.Moog;
+
 namespace Simph.MoogProbe
 {
     /// <summary>A position in the floor plane at a moment of a stimulus.</summary>

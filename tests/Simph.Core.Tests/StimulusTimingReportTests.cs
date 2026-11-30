@@ -1,5 +1,6 @@
 using System.Globalization;
 
+using Simph.Moog;
 using Simph.MoogProbe;
 
 namespace Simph.Core.Tests;

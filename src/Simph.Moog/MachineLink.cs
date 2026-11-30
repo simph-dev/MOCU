@@ -7,9 +7,9 @@ using System.Threading;
 using Simph.Core.Geometry;
 using Simph.Core.Time;
 
-using Simph.MoogProbe.Protocol;
+using Simph.Moog.Protocol;
 
-namespace Simph.MoogProbe
+namespace Simph.Moog
 {
     /// <summary>One packet as it left the host.</summary>
     public readonly struct SentRecord
@@ -65,6 +65,24 @@ namespace Simph.MoogProbe
     }
 
 
+    /// <summary>The most recent status response, as one value so its parts agree.</summary>
+    public sealed class LatestReply
+    {
+        public LatestReply(Timestamp received, StatusResponse response, Pose6? pose)
+        {
+            Received = received;
+            Response = response;
+            Pose = pose;
+        }
+
+        public Timestamp Received { get; }
+        public StatusResponse Response { get; }
+
+        /// <summary>The DOF feedback, when the reply carried it.</summary>
+        public Pose6? Pose { get; }
+    }
+
+
     /// <summary>
     /// The UDP link to the MBC. Sends synchronously on the calling thread so the
     /// send timestamp is taken as close to the socket as we can get it, and
@@ -87,6 +105,7 @@ namespace Simph.MoogProbe
         private uint _sequence;
         private volatile int _latestState = -1;
         private volatile int _responses;
+        private volatile LatestReply? _latest;
 
         // Counted separately from _responses: otherwise "nothing came back" and
         // "something came back that we did not understand" look the same in the
@@ -111,7 +130,7 @@ namespace Simph.MoogProbe
             _receiver = new Thread(ReceiveLoop)
             {
                 IsBackground = true,
-                Name = "moog-probe-receive",
+                Name = "moog-receive",
                 Priority = ThreadPriority.AboveNormal
             };
             _receiver.Start();
@@ -137,6 +156,12 @@ namespace Simph.MoogProbe
                 return state < 0 ? (MachineState?)null : (MachineState)state;
             }
         }
+
+        /// <summary>
+        /// The last reply whole: state, fault words, pose and when it came.
+        /// Replaced, never changed, so a reader on another thread sees one reply.
+        /// </summary>
+        public LatestReply? Latest => _latest;
 
         public int ResponseCount => _responses;
 
@@ -217,6 +242,7 @@ namespace Simph.MoogProbe
                     bool hasFeedback = StatusResponse.TryReadDofFeedback(
                         buffer.AsSpan(0, length), out var feedback);
 
+                    _latest = new LatestReply(at, response, hasFeedback ? feedback : (Pose6?)null);
                     _latestState = (int)response.State;
                     _responses++;
 

@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 
 using Simph.Core.Geometry;
 
-namespace Simph.MoogProbe.Protocol
+namespace Simph.Moog.Protocol
 {
     /// <summary>
     /// Message 100, DOF Command Mode Data, HOST to MBC. CDS7330 chapter 4.
@@ -64,6 +64,29 @@ namespace Simph.MoogProbe.Protocol
             WriteSingle(destination.Slice(44, 4), pose.Heave);
 
             BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(48, 4), 0);
+        }
+
+        /// <summary>The other end of <see cref="Write"/>, for the fake MBC.</summary>
+        public static bool TryRead(ReadOnlySpan<byte> source, out MotionCommand command,
+            out uint statusResponseWord, out Pose6 pose)
+        {
+            command = MotionCommand.Null;
+            statusResponseWord = 0;
+            pose = default;
+
+            if (source.Length < Size || BinaryPrimitives.ReadUInt32BigEndian(source.Slice(12, 4)) != MessageId)
+                return false;
+
+            command = (MotionCommand)BinaryPrimitives.ReadUInt32BigEndian(source.Slice(16, 4));
+            statusResponseWord = BinaryPrimitives.ReadUInt32BigEndian(source.Slice(20, 4));
+            pose = new Pose6(
+                roll: BinaryPrimitives.ReadSingleBigEndian(source.Slice(24, 4)),
+                pitch: BinaryPrimitives.ReadSingleBigEndian(source.Slice(28, 4)),
+                yaw: BinaryPrimitives.ReadSingleBigEndian(source.Slice(32, 4)),
+                surge: BinaryPrimitives.ReadSingleBigEndian(source.Slice(36, 4)),
+                sway: BinaryPrimitives.ReadSingleBigEndian(source.Slice(40, 4)),
+                heave: BinaryPrimitives.ReadSingleBigEndian(source.Slice(44, 4)));
+            return true;
         }
 
         private static void WriteSingle(Span<byte> destination, double value) =>

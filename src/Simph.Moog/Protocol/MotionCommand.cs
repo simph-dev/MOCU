@@ -1,4 +1,4 @@
-namespace Simph.MoogProbe.Protocol
+namespace Simph.Moog.Protocol
 {
     /// <summary>
     /// The Motion Command Word, CDS7330 note 4.3-2. Only the first four are used

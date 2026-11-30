@@ -4,7 +4,7 @@ using System.Threading;
 
 using Simph.Core.Time;
 
-namespace Simph.MoogProbe
+namespace Simph.Moog
 {
     /// <summary>
     /// A fixed-rate loop on an absolute time grid: slot n is due at

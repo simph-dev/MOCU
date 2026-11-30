@@ -25,6 +25,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Simph.Core\Simph.Core.csproj" />
     <ProjectReference Include="..\..\src\Simph.MoogProbe\Simph.MoogProbe.csproj" />
+    <ProjectReference Include="..\..\src\Simph.Moog\Simph.Moog.csproj" />
   </ItemGroup>
 
 </Project>

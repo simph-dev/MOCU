@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 using Simph.Core.Geometry;
 
-using Simph.MoogProbe.Protocol;
+using Simph.Moog.Protocol;
 
 namespace Simph.Core.Tests;
 

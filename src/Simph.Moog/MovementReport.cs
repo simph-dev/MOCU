@@ -6,7 +6,7 @@ using System.Text;
 using Simph.Core.Geometry;
 using Simph.Core.Motion;
 
-namespace Simph.MoogProbe
+namespace Simph.Moog
 {
     /// <summary>What the platform really did during one movement.</summary>
     public sealed class MovementMeasurement
@@ -149,7 +149,11 @@ namespace Simph.MoogProbe
             return low * plan.Duration.TotalMilliseconds;
         }
 
-        internal static double Crossing(double[] progress, IReadOnlyList<double> seconds, double level)
+        /// <summary>
+        /// The first moment, in milliseconds, at which <paramref name="progress"/>
+        /// reaches <paramref name="level"/>, interpolated between samples; NaN if it never does.
+        /// </summary>
+        public static double Crossing(double[] progress, IReadOnlyList<double> seconds, double level)
         {
             for (int n = 1; n < progress.Length; n++)
             {

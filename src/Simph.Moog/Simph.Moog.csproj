@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    What every program that talks to the Moog MB-E-6DOF needs: the MBC's UDP
+    protocol, the link and the 1 kHz loop, the rig setup and its calibrations,
+    and the measurement of a movement from the MBC's replies. Shared by the
+    diagnostic probe and the motion daemon so that both speak to the machine
+    with the same code. Unlike Simph.Core it does I/O and owns threads, so Unity
+    never compiles it.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>10.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AssemblyName>Simph.Moog</AssemblyName>
+    <RootNamespace>Simph.Moog</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Simph.Core\Simph.Core.csproj" />
+  </ItemGroup>
+
+</Project>

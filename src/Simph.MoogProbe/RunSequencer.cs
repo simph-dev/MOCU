@@ -6,7 +6,8 @@ using Simph.Core.Geometry;
 using Simph.Core.Motion;
 using Simph.Core.Time;
 
-using Simph.MoogProbe.Protocol;
+using Simph.Moog;
+using Simph.Moog.Protocol;
 
 namespace Simph.MoogProbe
 {

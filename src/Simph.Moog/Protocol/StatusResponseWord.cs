@@ -1,6 +1,6 @@
 using System;
 
-namespace Simph.MoogProbe.Protocol
+namespace Simph.Moog.Protocol
 {
     /// <summary>
     /// The Status Response Word the HOST puts in every command message. It is

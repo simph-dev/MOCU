@@ -25,6 +25,8 @@ go to `Documentation/Internal (not tracked)/`.
 - `src/Simph.Core` - shared logic, no Unity, no I/O, no threads. Compiled twice: by
   Unity as the local package `com.simph.core` (asmdef with `noEngineReferences`) and by
   the .NET SDK for the probe and tests.
+- `src/Simph.Moog` - the MBC's UDP protocol, the link, the 1 kHz loop, the rig setup and
+  calibrations, and a simulated MBC. Shared by the probe and the daemon; never in Unity.
 - `src/Simph.MoogProbe` - console host that talks to the platform and measures it. Run
   order and safety: `src/Simph.MoogProbe/README.md`.
 - `tests/Simph.Core.Tests` - xunit. Build and test from the repo root:

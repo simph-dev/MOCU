@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 using Simph.Core.Geometry;
 
-using Simph.MoogProbe.Protocol;
+using Simph.Moog.Protocol;
 
 namespace Simph.Core.Tests;
 

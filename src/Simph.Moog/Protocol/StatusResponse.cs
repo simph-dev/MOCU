@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 
 using Simph.Core.Geometry;
 
-namespace Simph.MoogProbe.Protocol
+namespace Simph.Moog.Protocol
 {
     /// <summary>
     /// Machine state, CDS7330 section 4.3.1. The MBC accepts set-points only in

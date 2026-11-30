@@ -11,7 +11,8 @@ using Simph.Core.Motion.Compensation;
 using Simph.Core.Motion.Limits;
 using Simph.Core.Time;
 
-using Simph.MoogProbe.Protocol;
+using Simph.Moog;
+using Simph.Moog.Protocol;
 
 namespace Simph.MoogProbe
 {

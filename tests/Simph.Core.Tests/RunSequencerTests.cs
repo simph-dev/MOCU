@@ -2,7 +2,7 @@ using Simph.Core.Geometry;
 using Simph.Core.Time;
 
 using Simph.MoogProbe;
-using Simph.MoogProbe.Protocol;
+using Simph.Moog.Protocol;
 
 namespace Simph.Core.Tests;
 

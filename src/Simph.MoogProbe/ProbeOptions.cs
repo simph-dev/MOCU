@@ -7,7 +7,8 @@ using Simph.Core.Geometry;
 using Simph.Core.Motion.Limits;
 using Simph.Core.Platform;
 
-using Simph.MoogProbe.Protocol;
+using Simph.Moog;
+using Simph.Moog.Protocol;
 
 namespace Simph.MoogProbe
 {
@@ -249,8 +250,8 @@ namespace Simph.MoogProbe
                         case "--sigmas": options.Sigmas = Number(value); break;
                         case "--duration": options.CommandedDuration = Number(value); break;
                         case "--heave": options._neutralHeaveGiven = Number(value); break;
-                        case "--host": options._hostGiven = ParseEndPoint(value, 16386); break;
-                        case "--mbc": options._mbcGiven = ParseEndPoint(value, 16384); break;
+                        case "--host": options._hostGiven = RigSetup.ParseEndPoint(value, 16386); break;
+                        case "--mbc": options._mbcGiven = RigSetup.ParseEndPoint(value, 16384); break;
                         case "--logs": options.LogRoot = value; break;
                         default:
                             error = $"Unknown option {key}.";
@@ -348,18 +349,6 @@ namespace Simph.MoogProbe
             "move" => Phase.Move,
             _ => throw new FormatException("expected listen, hold or move")
         };
-
-        internal static IPEndPoint ParseEndPoint(string value, int defaultPort)
-        {
-            int colon = value.LastIndexOf(':');
-
-            if (colon < 0)
-                return new IPEndPoint(IPAddress.Parse(value), defaultPort);
-
-            return new IPEndPoint(
-                IPAddress.Parse(value.Substring(0, colon)),
-                int.Parse(value.Substring(colon + 1), CultureInfo.InvariantCulture));
-        }
 
 
         public static string Usage =>

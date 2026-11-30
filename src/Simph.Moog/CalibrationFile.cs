@@ -2,7 +2,7 @@ using System;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Simph.MoogProbe
+namespace Simph.Moog
 {
     /// <summary>
     /// One calibration file the rig setup uses: which one, where it was read

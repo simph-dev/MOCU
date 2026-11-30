@@ -7,7 +7,8 @@ using System.Text;
 
 using Simph.Core.Time;
 
-using Simph.MoogProbe.Protocol;
+using Simph.Moog;
+using Simph.Moog.Protocol;
 
 namespace Simph.MoogProbe
 {
@@ -88,84 +89,19 @@ namespace Simph.MoogProbe
         private void WriteSent(IReadOnlyList<SentRecord> sent, long origin)
         {
             using var writer = new StreamWriter(Path.Combine(_directory, "sent.csv"));
-            writer.WriteLine("slot,sequence,duplicate,command,due_s,sent_s,late_us,gap_us,roll,pitch,yaw,surge,sway,heave");
-
-            long previous = 0;
+            var csv = new SentCsv(writer, origin);
 
             for (int i = 0; i < sent.Count; i++)
-            {
-                var r = sent[i];
-                double due = Seconds(r.Due.Nanoseconds - origin);
-                double at = Seconds(r.Sent.Nanoseconds - origin);
-                double late = Micros(r.Sent.Nanoseconds - r.Due.Nanoseconds);
-                double gap = i == 0 ? 0 : Micros(r.Sent.Nanoseconds - previous);
-                previous = r.Sent.Nanoseconds;
-
-                writer.WriteLine(string.Join(",",
-                    N(r.Slot), N(r.Sequence), r.IsDuplicate ? "1" : "0", r.Command.ToString(),
-                    F(due, 6), F(at, 6), F(late, 1), F(gap, 1),
-                    F(r.Pose.Roll, 7), F(r.Pose.Pitch, 7), F(r.Pose.Yaw, 7),
-                    F(r.Pose.Surge, 7), F(r.Pose.Sway, 7), F(r.Pose.Heave, 7)));
-            }
+                csv.Write(sent[i]);
         }
 
         private void WriteReceived(IReadOnlyList<ReceivedRecord> received, long origin)
         {
             using var writer = new StreamWriter(Path.Combine(_directory, "received.csv"));
-            // Rotations come last, after the translations, so that every column
-            // of the older logs, which have none, keeps its position and one
-            // reader handles both. They are needed to check the tilt: a leg
-            // model fitted without them takes the platform as level.
-            // Leg lengths and actuator data follow for the same reason. Of the
-            // ten actuator floats only the first three are written; the summary
-            // says whether the other seven were ever non-zero.
-            writer.WriteLine("mbc_count,mbc_step,received_s,gap_us,state,status_word,declared_echo,io,fault1,fault2,fault3,bytes,surge,sway,heave,roll,pitch,yaw," +
-                "leg_a,leg_b,leg_c,leg_d,leg_e,leg_f," +
-                string.Join(",", "abcdef".SelectMany(a => new[] { $"act_{a}0", $"act_{a}1", $"act_{a}2" })));
-
-            long previous = 0;
-            uint previousCount = 0;
+            var csv = new ReceivedCsv(writer, origin);
 
             for (int i = 0; i < received.Count; i++)
-            {
-                var r = received[i];
-                double at = Seconds(r.Received.Nanoseconds - origin);
-                double gap = i == 0 ? 0 : Micros(r.Received.Nanoseconds - previous);
-                long step = i == 0 ? 0 : (long)r.Response.MbcPacketCount - previousCount;
-                previous = r.Received.Nanoseconds;
-                previousCount = r.Response.MbcPacketCount;
-
-                writer.WriteLine(string.Join(",",
-                    N(r.Response.MbcPacketCount), N(step), F(at, 6), F(gap, 1),
-                    r.Response.State.ToString(),
-                    "0x" + r.Response.MachineStatusWord.ToString("X8"),
-                    N(r.Response.DeclaredRateEcho),
-                    r.Response.Io.ToString().Replace(", ", "+"),
-                    "0x" + r.Response.FaultWord1.ToString("X8"),
-                    "0x" + r.Response.FaultWord2.ToString("X8"),
-                    "0x" + r.Response.FaultWord3.ToString("X8"),
-                    N(r.Length),
-                    r.HasFeedback ? F(r.Feedback.Surge, 7) : "",
-                    r.HasFeedback ? F(r.Feedback.Sway, 7) : "",
-                    r.HasFeedback ? F(r.Feedback.Heave, 7) : "",
-                    r.HasFeedback ? F(r.Feedback.Roll, 8) : "",
-                    r.HasFeedback ? F(r.Feedback.Pitch, 8) : "",
-                    r.HasFeedback ? F(r.Feedback.Yaw, 8) : "",
-                    Floats(r.Bytes, FeedbackBlock.LegLengths, 6, i => i, 8),
-                    Floats(r.Bytes, FeedbackBlock.ActuatorData, 18, i => 10 * (i / 3) + i % 3, 6)));
-            }
-        }
-
-        /// <summary>
-        /// Some values of one feedback block as CSV fields, or as many empty
-        /// fields when the reply does not carry the block.
-        /// </summary>
-        private static string Floats(byte[] bytes, FeedbackBlock block, int count, Func<int, int> index, int digits)
-        {
-            if (!StatusResponse.TryReadBlock(bytes, block, out var values))
-                return new string(',', count - 1);
-
-            return string.Join(",", Enumerable.Range(0, count).Select(i => F(values[index(i)], digits)));
+                csv.Write(received[i]);
         }
 
         private string Summarise(IReadOnlyList<SentRecord> sent, IReadOnlyList<ReceivedRecord> received,
