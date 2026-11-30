@@ -1,0 +1,7 @@
+{
+  "name": "com.simph.motionlink",
+  "version": "0.1.0",
+  "displayName": "Simph Motion Link",
+  "description": "Unity's end of the link to the motion daemon Simph.Motion: the TCP client and the telemetry ring reader. No reference to Unity; compiled by Unity through Simph.MotionLink.asmdef and by the .NET SDK for the daemon and the tests. Needs com.simph.core in the same manifest.",
+  "unity": "6000.6"
+}

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The two ends of the link between Unity and the motion daemon: frames over
+    loopback TCP, the client that Unity (and the console client, and the tests)
+    talk to the daemon through, and both sides of the telemetry ring. The
+    message formats themselves are in Simph.Core; this is the I/O around them,
+    which Core may not do.
+
+    Compiled twice, like Simph.Core: by the .NET SDK here, and by Unity through
+    Simph.MotionLink.asmdef as the local package com.simph.motionlink. So the
+    same limits: netstandard2.1, C# 9 (no records, no 'init', no file-scoped
+    namespaces), and no nullable annotations, as in Core.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Simph.MotionLink</RootNamespace>
+    <AssemblyName>Simph.MotionLink</AssemblyName>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Simph.Core\Simph.Core.csproj" />
+  </ItemGroup>
+
+</Project>
