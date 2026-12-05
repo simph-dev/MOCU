@@ -40,6 +40,13 @@ public class MessageJsonTests
         Assert.Equal(MessageJson.Protocol, hello.Protocol);
         Assert.Equal("Unity", hello.Program);
         Assert.Equal("0.2.0+abc", hello.Build);
+
+        var daemon = RoundTrip(new HelloMessage(MessageJson.Protocol, "Simph.Motion", "1.0", "simulated MBC"));
+        Assert.Equal("simulated MBC", daemon.Machine);
+
+        // The first builds of protocol 2 sent no "machine".
+        var older = Assert.IsType<HelloMessage>(MessageJson.Decode("{\"type\":\"Hello\",\"protocol\":2,\"program\":\"Simph.Motion\",\"build\":\"1.0\"}"));
+        Assert.Equal(string.Empty, older.Machine);
     }
 
     /// <summary>Exact to the tick and the nanosecond: Unity's TimeSpan.FromSeconds would round to milliseconds.</summary>

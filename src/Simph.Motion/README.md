@@ -93,6 +93,8 @@ message classes are in `Simph.Core.MotionProtocol`. Field names carry their unit
 (`durationSeconds`, `t0Ns`, `surgeM`, `rollRad`). Each side's first message is `Hello`
 with its protocol number (now 2); a side that finds another number closes and says why,
 so a daemon and a Unity built from different sources never misread each other. The
+daemon's Hello also says what it drives, "simulated MBC" or the platform's name and
+address, so a panel can say plainly whether a press moves the platform. The
 client's end is `MotionClient`; it sends a heartbeat every 100 ms from a timer of its own.
 
 | client sends | the daemon answers |

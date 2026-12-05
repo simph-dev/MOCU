@@ -74,11 +74,12 @@ namespace Simph.Core.MotionProtocol
     /// </summary>
     public sealed class HelloMessage : Message
     {
-        public HelloMessage(int protocol, string program, string build)
+        public HelloMessage(int protocol, string program, string build, string machine = "")
         {
             Protocol = protocol;
             Program = program ?? string.Empty;
             Build = build ?? string.Empty;
+            Machine = machine ?? string.Empty;
         }
 
         /// <summary>Goes up whenever a message changes in a way the other side would misread.</summary>
@@ -89,6 +90,13 @@ namespace Simph.Core.MotionProtocol
 
         /// <summary>The sender's version, for the logs.</summary>
         public string Build { get; }
+
+        /// <summary>
+        /// From the daemon: what it drives, "simulated MBC" or the platform's name and
+        /// address, so a panel can say plainly whether a press moves the real platform.
+        /// Empty from a client.
+        /// </summary>
+        public string Machine { get; }
 
         public override MessageType Type => MessageType.Hello;
     }

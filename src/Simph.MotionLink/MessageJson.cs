@@ -68,6 +68,7 @@ namespace Simph.MotionLink
                     json["protocol"] = m.Protocol;
                     json["program"] = m.Program;
                     json["build"] = m.Build;
+                    json["machine"] = m.Machine;
                     break;
 
                 case EngageRequest _:
@@ -150,7 +151,9 @@ namespace Simph.MotionLink
             switch (type)
             {
                 case MessageType.Hello:
-                    return new HelloMessage(Int(json, "protocol"), Text(json, "program"), Text(json, "build"));
+                    // "machine" came after the first builds of protocol 2: absent reads as empty.
+                    return new HelloMessage(Int(json, "protocol"), Text(json, "program"), Text(json, "build"),
+                        json["machine"] == null ? string.Empty : Text(json, "machine"));
 
                 case MessageType.Engage: return new EngageRequest();
                 case MessageType.Park: return new ParkRequest();

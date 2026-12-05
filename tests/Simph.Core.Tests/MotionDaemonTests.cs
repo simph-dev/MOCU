@@ -33,7 +33,7 @@ public class MotionDaemonTests
         public readonly MotionDaemon Daemon;
         public readonly string Folder;
 
-        public Bench(TimeSpan? idleExit = null, string? folder = null, double? stopLogsBelowFreeGigabytes = null)
+        public Bench(TimeSpan? idleExit = null, string? folder = null, double? stopLogsBelowFreeGigabytes = null, int clientPort = 0)
         {
             Folder = folder ?? Path.Combine(Path.GetTempPath(), "simph-motion-" + Guid.NewGuid().ToString("N"));
 
@@ -42,7 +42,7 @@ public class MotionDaemonTests
                 park: TimeSpan.FromMilliseconds(300), parkTail: TimeSpan.FromMilliseconds(100)));
 
             Daemon = new MotionDaemon(new DaemonOptions(RigSetup.Load(RigSetup.DefaultPath),
-                new IPEndPoint(IPAddress.Loopback, 0), Mbc.EndPoint, 0, Folder,
+                new IPEndPoint(IPAddress.Loopback, 0), Mbc.EndPoint, clientPort, Folder,
                 StatusResponseWord.Build(1000), new ServiceTimings(lostClientHold: TimeSpan.FromSeconds(1)),
                 echoEvents: false, idleExit: idleExit, simulatedMbc: true,
                 stopLogsBelowFreeGigabytes: stopLogsBelowFreeGigabytes));

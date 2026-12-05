@@ -161,7 +161,8 @@ namespace Simph.Motion
             var preparer = new MovementPreparer(options.Setup.Model, options.Setup.Envelope);
             _return = new ReturnToNeutral(options.Setup.Neutral, preparer, options.ReturnLimits);
             _clients = new ClientListener(options.ClientPort, preparer, _inbox.Enqueue,
-                what => _events.Write(_clock.Now, "client", what), Failed);
+                what => _events.Write(_clock.Now, "client", what), Failed,
+                options.SimulatedMbc ? "simulated MBC" : $"{options.Setup.Name} at {options.Mbc}");
 
             _loop = new PacedLoop(TimeSpan.FromMilliseconds(1), _clock);
             _loopThread = new Thread(Run) { Name = "motion-loop", Priority = ThreadPriority.Highest };

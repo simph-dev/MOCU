@@ -61,8 +61,7 @@ namespace Simph.Motion
         private readonly BlockingCollection<Outgoing> _outgoing = new BlockingCollection<Outgoing>();
         private readonly Thread _writer;
         private readonly object _clientLock = new object();
-        private readonly HelloMessage _hello =
-            new HelloMessage(MessageJson.Protocol, "Simph.Motion", MessageJson.BuildOf(typeof(ClientListener)));
+        private readonly HelloMessage _hello;
 
         private TcpClient? _client;
 
@@ -71,9 +70,11 @@ namespace Simph.Motion
         private volatile int _connection;
         private volatile bool _stopping;
 
+        /// <param name="machine">What the daemon drives, for its Hello: "simulated MBC" or the platform.</param>
         public ClientListener(int port, MovementPreparer preparer, Action<Inbound> deliver, Action<string> log,
-            Action<string, Exception> failed)
+            Action<string, Exception> failed, string machine)
         {
+            _hello = new HelloMessage(MessageJson.Protocol, "Simph.Motion", MessageJson.BuildOf(typeof(ClientListener)), machine);
             _preparer = preparer ?? throw new ArgumentNullException(nameof(preparer));
             _deliver = deliver ?? throw new ArgumentNullException(nameof(deliver));
             _log = log ?? (_ => { });
