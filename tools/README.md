@@ -28,6 +28,27 @@ The runs each tool uses are picked by the date and the name of their folder, as 
 calibration files record. `Lab.cs` gives the tools the rig setup and calibrations
 from `config/`, the same files the probe reads.
 
+## The daemon's logs
+
+`Simph.Motion` writes `sent.csv.gz` and `received.csv.gz` in the probe's columns, with
+`run.json` beside them (`originNs`, the shared-clock moment the `*_s` columns count
+from) and `events.log` as JSON lines. A daemon that was killed outright leaves its
+`.gz` files without their closing block; everything up to the last second is there,
+but Python's `gzip` and `pandas.read_csv` stop with "Compressed file ended before the
+end-of-stream marker was reached". Read such a file with a decompressor that takes
+what there is (not yet run on the lab machine, which has no Python):
+
+```python
+import io, zlib, pandas as pd
+
+def read_gz_csv(path):
+    data = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(open(path, "rb").read())
+    text = data.decode("utf-8")
+    return pd.read_csv(io.StringIO(text[: text.rfind("\n") + 1]))   # drop a half-written last row
+
+events = pd.read_json("events.log", lines=True)
+```
+
 The calibrations of 2026-11-25 were fitted with earlier copies of `drivefit` and
 `legcheck`, built against commit `a17683a1`; their files give the SHA-256 of those
 sources. Run against the same logs, the copies here give the same numbers.
