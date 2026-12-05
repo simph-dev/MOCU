@@ -24,8 +24,10 @@ namespace Simph.Motion
     {
         public DaemonOptions(RigSetup setup, IPEndPoint host, IPEndPoint mbc, int clientPort, string logFolder,
             uint statusResponseWord, ServiceTimings? timings = null, bool echoEvents = true,
-            ReturnLimits? returnLimits = null, TimeSpan? idleExit = null, bool simulatedMbc = false)
+            ReturnLimits? returnLimits = null, TimeSpan? idleExit = null, bool simulatedMbc = false,
+            double? stopLogsBelowFreeGigabytes = null)
         {
+            StopLogsBelowFreeGigabytes = stopLogsBelowFreeGigabytes ?? setup.StopLogsBelowFreeGigabytes;
             Setup = setup;
             Host = host;
             Mbc = mbc;
@@ -63,6 +65,9 @@ namespace Simph.Motion
 
         /// <summary>For run.json: the MBC is <see cref="Simph.Moog.Simulation.FakeMbcServer"/>, not the platform.</summary>
         public bool SimulatedMbc { get; }
+
+        /// <summary>The telemetry stops once the log drive has this much free space or less; the rig setup's unless given.</summary>
+        public double StopLogsBelowFreeGigabytes { get; }
     }
 
 
@@ -151,7 +156,7 @@ namespace Simph.Motion
             _events = new EventLog(options.LogFolder, options.EchoEvents, _origin);
             _service = new MotionService(options.Setup.Neutral, TimeSpan.FromMilliseconds(1), options.Timings);
             _link = new MachineLink(options.Host, options.Mbc, _clock);
-            _telemetry = new TelemetryRecorder(_link, options.LogFolder, _clock, _origin);
+            _telemetry = new TelemetryRecorder(_link, options.LogFolder, _clock, _origin, options.StopLogsBelowFreeGigabytes);
 
             var preparer = new MovementPreparer(options.Setup.Model, options.Setup.Envelope);
             _return = new ReturnToNeutral(options.Setup.Neutral, preparer, options.ReturnLimits);

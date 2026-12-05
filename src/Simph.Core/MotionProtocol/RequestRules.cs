@@ -14,34 +14,34 @@ namespace Simph.Core.MotionProtocol
     /// </summary>
     public static class RequestRules
     {
-        private static readonly Dictionary<ServiceState, MessageType[]> Taken = new Dictionary<ServiceState, MessageType[]>
+        private static readonly Dictionary<ServiceState, HashSet<MessageType>> Taken = new Dictionary<ServiceState, HashSet<MessageType>>
         {
             // The MBC is silent: nothing that starts motion. Stop and Park only make
             // things calmer, and a park asked for now is carried out when it answers.
-            [ServiceState.NoMachine] = new[] { MessageType.Stop, MessageType.Park },
+            [ServiceState.NoMachine] = new HashSet<MessageType> { MessageType.Stop, MessageType.Park },
 
             // Prepare too: the first movement can be checked while the platform rises.
-            [ServiceState.Ready] = new[] { MessageType.Engage, MessageType.Prepare },
+            [ServiceState.Ready] = new HashSet<MessageType> { MessageType.Engage, MessageType.Prepare },
 
             // Stop while rising brings the platform down, as Park does.
-            [ServiceState.Engaging] = new[] { MessageType.Prepare, MessageType.Stop, MessageType.Park },
+            [ServiceState.Engaging] = new HashSet<MessageType> { MessageType.Prepare, MessageType.Stop, MessageType.Park },
 
-            [ServiceState.Holding] = new[] { MessageType.Prepare, MessageType.Start, MessageType.Stop, MessageType.Park },
+            [ServiceState.Holding] = new HashSet<MessageType> { MessageType.Prepare, MessageType.Start, MessageType.Stop, MessageType.Park },
 
             // Stop and Park let the movement under way finish; one whose T0 has not
             // come is cancelled.
-            [ServiceState.Moving] = new[] { MessageType.Prepare, MessageType.Stop, MessageType.Park },
+            [ServiceState.Moving] = new HashSet<MessageType> { MessageType.Prepare, MessageType.Stop, MessageType.Park },
 
             // A park is not stopped half way, and the MBC's own park after a fault
             // is not interfered with.
-            [ServiceState.Parking] = new MessageType[0],
-            [ServiceState.Fault] = new MessageType[0]
+            [ServiceState.Parking] = new HashSet<MessageType>(),
+            [ServiceState.Fault] = new HashSet<MessageType>()
         };
 
         public static bool Accepts(ServiceState state, MessageType request)
         {
             if (request == MessageType.Heartbeat) return true;
-            return Taken.TryGetValue(state, out var taken) && System.Array.IndexOf(taken, request) >= 0;
+            return Taken.TryGetValue(state, out var taken) && taken.Contains(request);
         }
 
         /// <summary>The words of the refusal for a request this state does not take.</summary>

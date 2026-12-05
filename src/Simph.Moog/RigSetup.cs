@@ -29,8 +29,12 @@ namespace Simph.Moog
         /// <summary>The calibration format this reader knows.</summary>
         private const int CalibrationSchemaVersion = 1;
 
+        /// <summary>When the setup does not say: the developer's choice of 2026-12-05.</summary>
+        public const double DefaultStopLogsBelowFreeGigabytes = 5.0;
+
         private RigSetup(string name, IPEndPoint host, IPEndPoint mbc, Pose6 neutral,
-            PlatformModel model, MotionEnvelope envelope, IReadOnlyList<CalibrationFile> calibrations)
+            PlatformModel model, MotionEnvelope envelope, IReadOnlyList<CalibrationFile> calibrations,
+            double stopLogsBelowFreeGigabytes)
         {
             Name = name;
             Host = host;
@@ -39,6 +43,7 @@ namespace Simph.Moog
             Model = model;
             Envelope = envelope;
             Calibrations = calibrations;
+            StopLogsBelowFreeGigabytes = stopLogsBelowFreeGigabytes;
         }
 
         public string Name { get; }
@@ -50,6 +55,12 @@ namespace Simph.Moog
 
         /// <summary>The calibration files read, in the order the setup names them.</summary>
         public IReadOnlyList<CalibrationFile> Calibrations { get; }
+
+        /// <summary>
+        /// The daemon stops writing its telemetry once the log drive has this much
+        /// free space or less ("logs.stopBelowFreeGigabytes"; 5 when not given).
+        /// </summary>
+        public double StopLogsBelowFreeGigabytes { get; }
 
         /// <summary>
         /// Next to the executable; the build copies config/rig-setup.json there,
@@ -133,6 +144,11 @@ namespace Simph.Moog
             var model = new PlatformModel(filterAcceleration, TimeSpan.FromMilliseconds(driveLagMilliseconds),
                 driveDirectShare, geometry, TimeSpan.FromMilliseconds(1));
 
+            // Optional, like the section it is in.
+            double stopLogsBelow = DefaultStopLogsBelowFreeGigabytes;
+            if (root.TryGetProperty("logs", out var logs) && logs.TryGetProperty("stopBelowFreeGigabytes", out _))
+                stopLogsBelow = Number(logs, "stopBelowFreeGigabytes");
+
             return new RigSetup(
                 name,
                 ParseEndPoint(Text(root, "host"), 16386),
@@ -147,7 +163,8 @@ namespace Simph.Moog
                     sway: Translation(Field(limits, "sway")),
                     heave: Translation(Field(limits, "heave")),
                     legs: legs),
-                used);
+                used,
+                stopLogsBelow);
         }
 
 

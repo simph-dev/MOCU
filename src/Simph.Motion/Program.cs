@@ -27,6 +27,9 @@ namespace Simph.Motion
         /// <summary>Exit code of a daemon that ended on a fault of its own; events.log says which.</summary>
         public const int ExitFailed = 4;
 
+        /// <summary>Exit code of a daemon that found its MBC or client port taken, by v1's MoogControl for one.</summary>
+        public const int ExitPortTaken = 5;
+
         /// <summary>
         /// How long the platform may be down with no client before the daemon leaves:
         /// Unity stops it when it quits, and this ends it when Unity is gone without
@@ -61,7 +64,8 @@ quits. Closing a window the daemon runs in ends it at once, without parking.
 
 One daemon runs per machine: a second one exits at once with code 3 and touches
 nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs,
-4 the daemon failed (events.log says where).";
+4 the daemon failed (events.log says where), 5 a port it needs is taken (v1's
+MoogControl.exe uses the same MBC port).";
 
         public static int Main(string[] args)
         {
@@ -161,8 +165,26 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
             uint statusWord = StatusResponseWord.Build(1000,
                 StatusResponseWord.FeedbackLength | StatusResponseWord.FeedbackDof | StatusResponseWord.FeedbackActuator);
 
-            using var daemon = new MotionDaemon(new DaemonOptions(setup, host, mbc, port, folder, statusWord,
-                echoEvents: !quiet, idleExit: idleExit, simulatedMbc: fake));
+            MotionDaemon started;
+            try
+            {
+                started = new MotionDaemon(new DaemonOptions(setup, host, mbc, port, folder, statusWord,
+                    echoEvents: !quiet, idleExit: idleExit, simulatedMbc: fake));
+            }
+            catch (System.Net.Sockets.SocketException taken) when (taken.SocketErrorCode == System.Net.Sockets.SocketError.AddressAlreadyInUse)
+            {
+                // v1's MoogControl.exe binds the same host port for the MBC (16386); the two
+                // must never stream to one MBC, and Windows keeps them from it this way.
+                var v1 = System.Diagnostics.Process.GetProcessesByName("MoogControl");
+                Console.Error.WriteLine($"A port the daemon needs is taken ({taken.Message}); MBC host port {host.Port}, " +
+                                        $"client port {port}. " + (v1.Length > 0
+                                            ? $"v1's MoogControl.exe is running (pid {string.Join(", ", v1.Select(p => p.Id))}): it uses the same MBC port."
+                                            : "No v1 MoogControl.exe is running."));
+                fakeMbc?.Dispose();
+                return ExitPortTaken;
+            }
+
+            using var daemon = started;
 
             int interrupts = 0;
             Console.CancelKeyPress += (_, e) =>

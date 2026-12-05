@@ -68,5 +68,11 @@
     // +/-0.259 m sideways is not reachable at neutral heave here. Leaving it out
     // leaves the legs unchecked.
     "legs": { "minStroke": 0.02032, "maxStroke": 0.32004 }
-  }
+  },
+
+  // The motion daemon's logs. It writes the whole stream (about 90 KB/s with the
+  // platform up, 64 KB/s parked, compressed) and stops writing it, saying so in
+  // the status and in events.log, once the log drive has this much free space or
+  // less. events.log goes on: a few kilobytes an hour.
+  "logs": { "stopBelowFreeGigabytes": 5 }
 }

@@ -33,7 +33,7 @@ public class MotionDaemonTests
         public readonly MotionDaemon Daemon;
         public readonly string Folder;
 
-        public Bench(TimeSpan? idleExit = null, string? folder = null, bool startMbc = true)
+        public Bench(TimeSpan? idleExit = null, string? folder = null, double? stopLogsBelowFreeGigabytes = null)
         {
             Folder = folder ?? Path.Combine(Path.GetTempPath(), "simph-motion-" + Guid.NewGuid().ToString("N"));
 
@@ -44,7 +44,8 @@ public class MotionDaemonTests
             Daemon = new MotionDaemon(new DaemonOptions(RigSetup.Load(RigSetup.DefaultPath),
                 new IPEndPoint(IPAddress.Loopback, 0), Mbc.EndPoint, 0, Folder,
                 StatusResponseWord.Build(1000), new ServiceTimings(lostClientHold: TimeSpan.FromSeconds(1)),
-                echoEvents: false, idleExit: idleExit, simulatedMbc: true));
+                echoEvents: false, idleExit: idleExit, simulatedMbc: true,
+                stopLogsBelowFreeGigabytes: stopLogsBelowFreeGigabytes));
         }
 
         public string Events => File.ReadAllText(Path.Combine(Folder, "events.log"));
@@ -369,6 +370,27 @@ public class MotionDaemonTests
         {
             File.Delete(blocker);
         }
+    }
+
+    /// <summary>
+    /// The developer's limit (2026-12-05): no telemetry once the log drive is down to
+    /// a set free space, said in the status; the platform is unaffected. Played here
+    /// with a limit above any drive's size.
+    /// </summary>
+    [Fact]
+    public void Below_the_free_space_limit_the_telemetry_stops_and_the_status_says_so()
+    {
+        using var bench = new Bench(stopLogsBelowFreeGigabytes: 1e9);
+        using var client = bench.Connect();
+
+        var status = client.WaitFor<StatusReport>(Wait, s => s.Problem.Length > 0);
+        Assert.NotNull(status);
+        Assert.Contains("GB free on the log drive", status!.Problem);
+        Assert.Contains("logs.stopBelowFreeGigabytes", status.Problem);
+
+        bench.Engage(client);
+        Assert.False(File.Exists(Path.Combine(bench.Folder, "sent.csv.gz")));
+        Assert.True(File.Exists(Path.Combine(bench.Folder, "events.log")));
     }
 
     /// <summary>

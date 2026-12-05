@@ -79,6 +79,17 @@ public class RigSetupTests
         Assert.All(setup.Calibrations, c => Assert.True(File.Exists(c.Path), c.Path));
         Assert.Equal(Pose6.Translation(0, 0, -0.22), setup.Neutral);
         Assert.Equal("192.168.2.1:16384", setup.Mbc.ToString());
+        Assert.Equal(5.0, setup.StopLogsBelowFreeGigabytes);
+    }
+
+    [Fact]
+    public void Without_a_logs_section_the_logs_stop_at_5_GB_free()
+    {
+        var setup = LoadEdited(text => text.Replace("\"logs\": { \"stopBelowFreeGigabytes\": 5 }", "\"other\": 1"));
+        Assert.Equal(RigSetup.DefaultStopLogsBelowFreeGigabytes, setup.StopLogsBelowFreeGigabytes);
+
+        var edited = LoadEdited(text => text.Replace("\"stopBelowFreeGigabytes\": 5", "\"stopBelowFreeGigabytes\": 12.5"));
+        Assert.Equal(12.5, edited.StopLogsBelowFreeGigabytes);
     }
 
     [Fact]

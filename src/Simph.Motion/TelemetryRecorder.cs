@@ -25,13 +25,18 @@ namespace Simph.Motion
     ///
     /// A failing disk does not end the daemon: the platform may be up. Writing stops,
     /// the queues are still emptied so memory does not grow, and <see cref="Problem"/>
-    /// says why, for the daemon to report.
+    /// says why, for the daemon to report. The same happens, with the files closed
+    /// properly, once the drive is down to the free space the rig setup allows
+    /// (5 GB unless it says otherwise): a full system drive would stop more than this.
     /// </summary>
     public sealed class TelemetryRecorder : IDisposable
     {
         private static readonly TimeSpan KeepPoses = TimeSpan.FromSeconds(60);
         private static readonly TimeSpan FlushEvery = TimeSpan.FromSeconds(1);
         private static readonly TimeSpan DrainEvery = TimeSpan.FromMilliseconds(20);
+
+        // Half a megabyte of stream at most between two looks: nothing next to gigabytes.
+        private static readonly TimeSpan FreeSpaceEvery = TimeSpan.FromSeconds(5);
 
         // Larger than a second of compressed stream, so the file sees one write per flush.
         private const int FileBufferBytes = 1 << 20;
@@ -40,6 +45,7 @@ namespace Simph.Motion
         private readonly string _folder;
         private readonly IClock _clock;
         private readonly long _originNanoseconds;
+        private readonly double _stopBelowFreeGigabytes;
         private readonly Thread _thread;
         private readonly Queue<PoseSample> _poses = new Queue<PoseSample>();
         private readonly object _posesLock = new object();
@@ -53,12 +59,14 @@ namespace Simph.Motion
         private ReceivedCsv? _receivedCsv;
 
         /// <param name="origin">The zero of the files' time columns, written to run.json too.</param>
-        public TelemetryRecorder(MachineLink link, string folder, IClock clock, Timestamp origin)
+        /// <param name="stopBelowFreeGigabytes">Writing stops once the drive has this much free space or less.</param>
+        public TelemetryRecorder(MachineLink link, string folder, IClock clock, Timestamp origin, double stopBelowFreeGigabytes)
         {
             _link = link ?? throw new ArgumentNullException(nameof(link));
             _folder = folder ?? throw new ArgumentNullException(nameof(folder));
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             _originNanoseconds = origin.Nanoseconds;
+            _stopBelowFreeGigabytes = stopBelowFreeGigabytes;
 
             _thread = new Thread(Drain) { IsBackground = true, Name = "motion-telemetry" };
             _thread.Start();
@@ -89,8 +97,9 @@ namespace Simph.Motion
 
         private void Drain()
         {
-            Guarded(Open);
+            if (EnoughFreeSpace()) Guarded(Open);
             var lastFlush = _clock.Now;
+            var lastSpaceCheck = _clock.Now;
 
             while (true)
             {
@@ -107,11 +116,42 @@ namespace Simph.Motion
                     lastFlush = now;
                 }
 
+                if (_sentFile != null && now - lastSpaceCheck >= FreeSpaceEvery)
+                {
+                    lastSpaceCheck = now;
+                    if (!EnoughFreeSpace()) Guarded(Close);
+                }
+
                 if (stopping) break;
                 Thread.Sleep(DrainEvery);
             }
 
             Guarded(Close);
+        }
+
+        /// <summary>False, with the reason in <see cref="Problem"/>, once the log drive is down to the limit.</summary>
+        private bool EnoughFreeSpace()
+        {
+            double freeGigabytes;
+
+            try
+            {
+                var root = Path.GetPathRoot(Path.GetFullPath(_folder));
+                freeGigabytes = new DriveInfo(root!).AvailableFreeSpace / 1e9;
+            }
+            catch (Exception failed) when (failed is IOException || failed is ArgumentException ||
+                                           failed is UnauthorizedAccessException)
+            {
+                // A drive that cannot be asked (a network share): write, and let a
+                // full disk show as a failed write.
+                return true;
+            }
+
+            if (freeGigabytes > _stopBelowFreeGigabytes) return true;
+
+            _problem ??= $"stopped at {freeGigabytes:F1} GB free on the log drive, the limit being " +
+                         $"{_stopBelowFreeGigabytes:F1} GB (logs.stopBelowFreeGigabytes in rig-setup.json)";
+            return false;
         }
 
         private void TakeQueues()
@@ -181,10 +221,15 @@ namespace Simph.Motion
             _receivedCsv = new ReceivedCsv(_receivedFile, _originNanoseconds);
         }
 
+        /// <summary>Ends both files properly; what arrives after is taken off the queues and not written.</summary>
         private void Close()
         {
+            _sentCsv = null;
+            _receivedCsv = null;
             _sentFile?.Dispose();
             _receivedFile?.Dispose();
+            _sentFile = null;
+            _receivedFile = null;
         }
 
         // Shared for reading, so a run can be looked at while it goes on; the

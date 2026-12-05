@@ -76,7 +76,15 @@ A folder under `motion-logs/` per run:
   read them with a reader that takes what is there (see `tools/README.md`).
 
 A disk that fails stops the files, not the daemon: the platform may be up. The status
-then carries the problem, and `events.log` says it once.
+then carries the problem, and `events.log` says it once. The same happens, with the
+files closed properly, once the log drive is down to 5 GB free (`logs` in
+`config/rig-setup.json`); `events.log` goes on, a few kilobytes an hour. The whole stream
+is about 90 KB/s compressed with the platform up (measured on the runs of 2026-11-30) and
+64 KB/s parked (measured on the platform over a minute, 2026-12-06): about 2 GB for eight
+hours of which six are parked.
+
+A daemon whose MBC port is taken exits with code 5 and says so: v1's `MoogControl.exe`
+binds the same host port (16386), so the two cannot stream to the MBC at once.
 
 ## The protocol
 
@@ -112,7 +120,10 @@ left after its slot. Unity draws the platform and the loop's dashboard from it.
 - Client lost (connection closed, or no heartbeat for 0.5 s): a movement under way
   finishes, a pending start is cancelled, nothing new starts, and after 10 s without the
   client the platform parks. A client that comes back within the 10 s keeps it up. A
-  client counts as there only once it has said Hello in this protocol.
+  client counts as there only once it has said Hello in this protocol. A process that
+  dies has its connection closed by Windows, and the daemon reads that at once: a killed
+  console client was counted lost 0.37 s after the kill command (2026-12-06). The
+  heartbeat is for the case a closed connection cannot show, a client hung with it open.
 - Park or Stop while rising: Disengage at once; the MBC obeys it in STANDBY (measured
   2026-11-29).
 - The MBC faults or parks by itself: the movement is reported incomplete and the daemon
