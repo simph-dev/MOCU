@@ -31,9 +31,11 @@ go to `Documentation/Internal (not tracked)/`.
   order and safety: `src/Simph.MoogProbe/README.md`.
 - `src/Simph.Motion` - the motion daemon Unity will talk to over loopback TCP, and a
   console client: `src/Simph.Motion/README.md`.
-- `src/Simph.MotionLink` - both ends of the link to the daemon (TCP client, frames, the
-  telemetry ring's writer and reader). Same limits as Core: Unity compiles it too, as
-  the local package `com.simph.motionlink`.
+- `src/Simph.MotionLink` - both ends of the link to the daemon (JSON lines over TCP, the
+  client, the one-daemon lock, the launcher, `DaemonConnection`). Same limits as Core:
+  Unity compiles it too, as the local package `com.simph.motionlink`.
+- `MOCU-RealisticGraphicsRelated/Assets/Simph` - Simph's Unity side, apart from v1:
+  `AppRoot`, the motion bench scene and panel, the Editor menu `Simph`.
 - `tools/` - the analysis code behind the calibrations; the logs stay out of git.
 - `tests/Simph.Core.Tests` - xunit. Build and test from the repo root:
   `dotnet build Simph.sln`, `dotnet test Simph.sln`.

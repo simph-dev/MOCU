@@ -50,10 +50,31 @@ Then, from the code that owns the platform (not a panel):
   for the control panel and a platform drawn in the scene. `DisconnectReason` says why
   the connection ended, a daemon of another protocol included.
 
-The menu `Simph > Motion daemon` in the Unity project
-(`Assets/Simph/Editor/MotionDaemonMenu.cs`) uses the lock, the launcher and the request
-to stop, and asks the daemon to stop when the Editor quits. Started from it on
-2026-12-01 (with a window then), the daemon left Unity's job and outlived the Editor.
-`DaemonInstance.IsRunning` and `DaemonLauncher.Start` have run inside Unity's Mono;
-`RequestShutdown`, `MotionClient` and the JSON have not yet. The tests run all of them on
-.NET.
+- `new DaemonConnection(startInfo)` does all of the above for the application: starts the
+  daemon if none runs (once; `StartDaemon()` again when asked), connects off the main
+  thread, connects again when the connection drops, and once per frame `Poll(list)`
+  hands over what arrived and keeps `Status`. `State` and `Reason` say how the link
+  stands, and `Daemon.Machine` what the daemon drives: "simulated MBC" or the platform's
+  name and address. Unity's `AppRoot` owns one.
+
+## Simph's Unity side
+
+`MOCU-RealisticGraphicsRelated/Assets/Simph/` (architecture D16), apart from v1:
+
+- `Runtime/` (assembly `Simph.Runtime`): `AppRoot`, the composition root, which owns the
+  `DaemonConnection` for the life of the application and stops the daemon when a built
+  application quits; `MotionDaemonPaths`; and `MotionBenchPanel`, a temporary IMGUI bench
+  (link, what the daemon drives in red when it is the platform, state, poses, the loop's
+  rate, Engage / Move / Back / Stop / Park greyed out by `RequestRules`) until the UI
+  framework exists.
+- `Editor/` (assembly `Simph.Editor`): the menu `Simph > Motion daemon` (start, start with
+  the simulated MBC, is it running, stop, show logs; stops the daemon when the Editor
+  quits) and `Simph > Motion bench > Open the bench scene`.
+- `Scenes/MotionBench.unity`: an AppRoot with the bench and nothing of v1, whose daemons
+  use the same MBC port.
+
+Checked on 2026-12-06 in Unity's own Mono: from the bench scene, AppRoot started the
+daemon (outside Unity's job), connected, and drove the simulated MBC and then the
+platform: Engage, a movement of 13 cm and back (10/50/90% at 287/501/714 ms, bend
+0.08 mm, end 0.07 mm), Park; leaving Play mode closed the link, and the menu's Stop ended
+the daemon. Not checked yet: the daemon stopping when the Editor quits.

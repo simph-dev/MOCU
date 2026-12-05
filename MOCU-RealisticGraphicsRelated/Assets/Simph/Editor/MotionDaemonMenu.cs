@@ -28,22 +28,13 @@ namespace Simph.Unity
             EditorApplication.quitting += StopWhenUnityQuits;
         }
 
-        private static string RepositoryRoot => Path.GetFullPath(Path.Combine(Application.dataPath, "..", ".."));
-
-        // The Debug build in the repository's build folder: Windows Firewall already lets
-        // the MBC's replies reach this path, and a daemon at a new path would ask again.
-        private static string ExePath => Path.Combine(RepositoryRoot,
-            "build", "Simph.Motion", "bin", "Debug", "net8.0", "win-x64", "Simph.Motion.exe");
-
-        // Where the daemon's runs went when it was started by hand from the repository;
-        // without it they would land next to the exe, in a folder a clean build deletes.
-        private static string LogsFolder => Path.Combine(RepositoryRoot, "motion-logs");
+        private static string LogsFolder => MotionDaemonPaths.LogsFolder;
 
         [MenuItem("Simph/Motion daemon/Start")]
-        private static void StartForPlatform() => Start($"--quiet --logs \"{LogsFolder}\"");
+        private static void StartForPlatform() => Start(MotionDaemonPaths.StartInfo(simulatedMbc: false));
 
         [MenuItem("Simph/Motion daemon/Start with simulated MBC")]
-        private static void StartWithSimulatedMbc() => Start($"--fake-mbc --quiet --logs \"{LogsFolder}\"");
+        private static void StartWithSimulatedMbc() => Start(MotionDaemonPaths.StartInfo(simulatedMbc: true));
 
         [MenuItem("Simph/Motion daemon/Is it running?")]
         private static void Report() =>
@@ -90,7 +81,7 @@ namespace Simph.Unity
                 Debug.Log("Motion daemon: Unity is quitting; asked the daemon to park if up and exit.");
         }
 
-        private static void Start(string arguments)
+        private static void Start(DaemonStartInfo start)
         {
             if (DaemonInstance.IsRunning())
             {
@@ -101,16 +92,16 @@ namespace Simph.Unity
             DaemonStart started;
             try
             {
-                started = DaemonLauncher.Start(ExePath, arguments);
+                started = DaemonLauncher.Start(start.ExePath, start.Arguments);
             }
             catch (FileNotFoundException)
             {
-                Debug.LogError($"Motion daemon: no exe at {ExePath}. Build it first: dotnet build Simph.sln in the repository root.");
+                Debug.LogError($"Motion daemon: no exe at {start.ExePath}. Build it first: dotnet build Simph.sln in the repository root.");
                 return;
             }
             catch (Win32Exception failed)
             {
-                Debug.LogError($"Motion daemon: Windows could not start {ExePath}: {failed.Message}");
+                Debug.LogError($"Motion daemon: Windows could not start {start.ExePath}: {failed.Message}");
                 return;
             }
 
