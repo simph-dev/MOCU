@@ -216,12 +216,14 @@ namespace Simph.Moog
         /// CDS7330 Rev. F section 4.2.1 asks for. Each copy is recorded
         /// separately so the log shows what actually left the host.
         /// </summary>
-        public void Send(long slot, Timestamp due, MotionCommand command,
+        /// <returns>When the last copy left the host, or null if none did.</returns>
+        public Timestamp? Send(long slot, Timestamp due, MotionCommand command,
             uint statusResponseWord, Pose6 pose, int copies = 1)
         {
             if (copies < 1) throw new ArgumentOutOfRangeException(nameof(copies));
 
             uint sequence = ++_sequence;
+            Timestamp? lastSent = null;
 
             DofCommandMessage.Write(_sendBuffer, sequence, command, statusResponseWord, pose);
 
@@ -241,14 +243,13 @@ namespace Simph.Moog
                 }
 
                 var sent = _clock.Now;
-                LastSent = sent;
+                lastSent = sent;
 
                 _sent.Enqueue(new SentRecord(slot, sequence, due, sent, pose, command, copy > 0));
             }
-        }
 
-        /// <summary>When the last datagram actually left; written by the sending thread only.</summary>
-        public Timestamp LastSent { get; private set; }
+            return lastSent;
+        }
 
         private void ReceiveLoop()
         {

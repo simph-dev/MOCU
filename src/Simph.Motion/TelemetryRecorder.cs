@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -210,89 +209,6 @@ namespace Simph.Motion
         public void Dispose()
         {
             _stopping = true;
-            _thread.Join(TimeSpan.FromSeconds(5));
-        }
-    }
-
-
-    /// <summary>
-    /// events.log: one line per request, reply, change of state and movement
-    /// check, stamped on the shared clock and the wall clock. Written on a
-    /// thread of its own so the loop never waits for the disk. A failing disk
-    /// stops the file, not the daemon; lines written after Dispose are dropped.
-    /// </summary>
-    public sealed class EventLog : IDisposable
-    {
-        private readonly BlockingCollection<string> _lines = new BlockingCollection<string>();
-        private readonly Thread _thread;
-        private readonly bool _echo;
-        private readonly StreamWriter? _writer;
-        private volatile string? _problem;
-
-        public EventLog(string folder, bool echoToConsole)
-        {
-            _echo = echoToConsole;
-
-            try
-            {
-                Directory.CreateDirectory(folder);
-                _writer = new StreamWriter(Path.Combine(folder, "events.log")) { AutoFlush = true };
-            }
-            catch (Exception failed) when (failed is IOException || failed is UnauthorizedAccessException)
-            {
-                _problem = $"{failed.GetType().Name}: {failed.Message}";
-            }
-
-            _thread = new Thread(WriteOut) { IsBackground = true, Name = "motion-events" };
-            _thread.Start();
-        }
-
-        /// <summary>Why events.log stopped being written, or null while it is.</summary>
-        public string? Problem => _problem;
-
-        public void Write(Timestamp at, string what)
-        {
-            try
-            {
-                _lines.Add($"{DateTime.Now:HH:mm:ss.fff}  {at.Seconds,14:F6}  {what}");
-            }
-            catch (InvalidOperationException)
-            {
-                // Completed (or disposed): the daemon is past its last line.
-            }
-        }
-
-        private void WriteOut()
-        {
-            foreach (var line in _lines.GetConsumingEnumerable())
-            {
-                if (_writer != null && _problem == null)
-                {
-                    try
-                    {
-                        _writer.WriteLine(line);
-                    }
-                    catch (Exception failed) when (failed is IOException || failed is UnauthorizedAccessException)
-                    {
-                        _problem = $"{failed.GetType().Name}: {failed.Message}";
-                    }
-                }
-
-                if (_echo) Console.WriteLine(line);
-            }
-
-            try
-            {
-                _writer?.Dispose();
-            }
-            catch (IOException)
-            {
-            }
-        }
-
-        public void Dispose()
-        {
-            _lines.CompleteAdding();
             _thread.Join(TimeSpan.FromSeconds(5));
         }
     }

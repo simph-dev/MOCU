@@ -61,6 +61,8 @@ namespace Simph.Motion
         private readonly BlockingCollection<Outgoing> _outgoing = new BlockingCollection<Outgoing>();
         private readonly Thread _writer;
         private readonly object _clientLock = new object();
+        private readonly HelloMessage _hello =
+            new HelloMessage(MessageJson.Protocol, "Simph.Motion", MessageJson.BuildOf(typeof(ClientListener)));
 
         private TcpClient? _client;
 
@@ -125,23 +127,31 @@ namespace Simph.Motion
 
                     incoming.NoDelay = true;
 
+                    // Hello goes out here, before the connection becomes the client's:
+                    // the writer thread writes only to the client's, so no two threads
+                    // ever write to one stream. Only this thread sets the client, so
+                    // between the look and the setting it can only have gone.
+                    bool busy;
+                    lock (_clientLock) busy = _client != null;
+
+                    TryWrite(incoming.GetStream(), _hello);
+
+                    if (busy)
+                    {
+                        TryWrite(incoming.GetStream(), new RefusedReply(MessageType.Hello, 0,
+                            "another client is connected; the daemon takes one at a time"));
+                        incoming.Close();
+                        _log("refused a second client");
+                        continue;
+                    }
+
                     lock (_clientLock)
                     {
-                        if (_client != null)
-                        {
-                            TryWrite(incoming.GetStream(), new RefusedReply(MessageType.Heartbeat, 0,
-                                "another client is connected; the daemon takes one at a time"));
-                            incoming.Close();
-                            _log("refused a second client");
-                            continue;
-                        }
-
                         _client = incoming;
                         _connection++;
                     }
 
                     _log($"client connected from {incoming.Client.RemoteEndPoint}");
-                    _deliver(Inbound.Connected());
 
                     var reader = new Thread(() => Read(incoming)) { IsBackground = true, Name = "motion-read" };
                     reader.Start();
@@ -156,18 +166,44 @@ namespace Simph.Motion
         private void Read(TcpClient client)
         {
             string reason = "client closed the connection";
+            bool introduced = false;
 
             try
             {
-                var stream = client.GetStream();
+                var reader = new FrameReader(client.GetStream());
 
                 while (!_stopping)
                 {
-                    var message = Frames.Read(stream);
+                    var message = reader.Read();
                     if (message == null) break;
+
+                    if (!introduced)
+                    {
+                        // The loop hears of a client only once it has said who it is
+                        // and speaks this protocol; a wrong one never cancels a hold.
+                        if (!(message is HelloMessage hello))
+                        {
+                            reason = $"client began with {message.Type}, not Hello; closed";
+                            break;
+                        }
+
+                        if (hello.Protocol != MessageJson.Protocol)
+                        {
+                            reason = $"client {hello.Program} ({hello.Build}) speaks protocol {hello.Protocol}, " +
+                                     $"the daemon {MessageJson.Protocol}; closed";
+                            break;
+                        }
+
+                        introduced = true;
+                        _log($"client is {hello.Program} ({hello.Build})");
+                        _deliver(Inbound.Connected());
+                        continue;
+                    }
 
                     if (message is PrepareRequest prepare)
                         Prepare(prepare);
+                    else if (message is HelloMessage)
+                        _deliver(Inbound.For(new Heartbeat()));
                     else
                         _deliver(Inbound.For(message));
                 }
@@ -194,7 +230,7 @@ namespace Simph.Motion
             // Disconnected goes to the loop before the slot is free, so it always
             // comes before the next client's Connected.
             _log(reason);
-            _deliver(Inbound.Disconnected());
+            if (introduced) _deliver(Inbound.Disconnected());
 
             lock (_clientLock)
             {

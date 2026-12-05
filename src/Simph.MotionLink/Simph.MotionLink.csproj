@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The two ends of the link between Unity and the motion daemon: frames over
-    loopback TCP, the client that Unity (and the console client, and the tests)
-    talk to the daemon through, and both sides of the telemetry ring. The
-    message formats themselves are in Simph.Core; this is the I/O around them,
-    which Core may not do.
+    The two ends of the link between Unity and the motion daemon: the messages as
+    lines of JSON over loopback TCP, the client that Unity (and the console client,
+    and the tests) talk to the daemon through, the one-daemon lock and the
+    launcher. The message classes themselves are in Simph.Core; their JSON and the
+    I/O around them are here, which Core may not do.
 
     Compiled twice, like Simph.Core: by the .NET SDK here, and by Unity through
     Simph.MotionLink.asmdef as the local package com.simph.motionlink. So the
@@ -24,6 +24,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Simph.Core\Simph.Core.csproj" />
+
+    <!--
+      The messages go as JSON. Unity has Newtonsoft.Json 13.0.2 as the package
+      com.unity.nuget.newtonsoft-json 3.2.2 (already in the project's manifest);
+      Simph.MotionLink.asmdef references that DLL. This is the same library for
+      the SDK build; the API this package uses is the same in both.
+    -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
 
 </Project>

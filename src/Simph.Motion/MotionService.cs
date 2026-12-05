@@ -116,11 +116,17 @@ namespace Simph.Motion
         /// <summary>How long the platform has been down with no client, as of the last tick; zero while it is not.</summary>
         public TimeSpan IdleFor => _idleSince == null ? TimeSpan.Zero : _now - _idleSince.Value;
 
-        /// <summary>Goes up by one whenever what <see cref="Status"/> reports changes.</summary>
+        /// <summary>
+        /// Goes up by one whenever the state, the MBC's state, the movements or the
+        /// detail of <see cref="StatusWith"/> change; poses and counts do not count.
+        /// </summary>
         public int StatusVersion { get; private set; }
 
-        public StatusReport Status => new StatusReport(ReportedState, MachineCode, _pose,
-            _prepared?.Id ?? 0, _current?.Id ?? 0, _detail);
+        /// <summary>The status as of the last tick, with what only the host knows: the loop's counts and any problem.</summary>
+        public StatusReport StatusWith(LoopCounts loop, string problem) =>
+            new StatusReport(ReportedState, MachineCode, _pose, _machine.ReportedPose,
+                _machine.ReplyAge == TimeSpan.MaxValue ? double.PositiveInfinity : _machine.ReplyAge.TotalMilliseconds,
+                _prepared?.Id ?? 0, _current?.Id ?? 0, _detail, _now, loop, problem);
 
         public ServiceState ReportedState
         {

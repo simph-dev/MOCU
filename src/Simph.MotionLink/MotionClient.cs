@@ -10,9 +10,9 @@ using Simph.Core.MotionProtocol;
 namespace Simph.MotionLink
 {
     /// <summary>
-    /// The client's end of the daemon's TCP link: connects to it on loopback,
-    /// sends a heartbeat every 100 ms from a thread of its own, and collects what
-    /// the daemon says. Unity, the console client and the tests all use this one.
+    /// The client's end of the daemon's TCP link: connects to it on loopback, says
+    /// Hello, sends a heartbeat every 100 ms from a thread of its own, and collects
+    /// what the daemon says. Unity, the console client and the tests all use this one.
     ///
     /// The heartbeat runs on its own timer, not on Unity's frame, on purpose: the
     /// daemon must keep the platform up through a slow frame or a scene load,
@@ -34,10 +34,13 @@ namespace Simph.MotionLink
         private readonly Timer _heartbeat;
 
         private volatile StatusReport _lastStatus;
+        private volatile HelloMessage _daemon;
+        private volatile string _disconnectReason;
         private volatile bool _connected = true;
 
+        /// <param name="program">Who this client is, for the daemon's log: "Unity", "console client"...</param>
         /// <exception cref="SocketException">No daemon listens on <paramref name="port"/>.</exception>
-        public MotionClient(int port = DefaultPort)
+        public MotionClient(int port = DefaultPort, string program = "client")
         {
             _tcp = new TcpClient { NoDelay = true };
             _tcp.Connect(IPAddress.Loopback, port);
@@ -46,6 +49,8 @@ namespace Simph.MotionLink
             _reader = new Thread(ReadAll) { IsBackground = true, Name = "motion-client-read" };
             _reader.Start();
 
+            // Hello before anything else, the heartbeat included.
+            TrySend(new HelloMessage(MessageJson.Protocol, program, MessageJson.BuildOf(typeof(MotionClient))));
             _heartbeat = new Timer(_ => TrySend(new Heartbeat()), null, TimeSpan.Zero, HeartbeatEvery);
         }
 
@@ -55,8 +60,14 @@ namespace Simph.MotionLink
         /// <summary>The last status report, or null before the first.</summary>
         public StatusReport LastStatus => _lastStatus;
 
+        /// <summary>The daemon's Hello: its protocol and build. Null until it arrives.</summary>
+        public HelloMessage Daemon => _daemon;
+
         /// <summary>False once the daemon has closed the connection or it broke.</summary>
         public bool Connected => _connected;
+
+        /// <summary>Why the connection ended, for the control panel; null while it lasts.</summary>
+        public string DisconnectReason => _connected ? null : _disconnectReason;
 
         /// <summary>Stops the heartbeat while staying connected, as a hung client would.</summary>
         public bool Silent { get; set; }
@@ -86,7 +97,7 @@ namespace Simph.MotionLink
 
         private void TrySend(Message message)
         {
-            if (Silent) return;
+            if (Silent && message is Heartbeat) return;
 
             try
             {
@@ -102,29 +113,53 @@ namespace Simph.MotionLink
 
         private void ReadAll()
         {
+            string reason = "the daemon closed the connection";
+
             try
             {
+                var reader = new FrameReader(_stream);
+
                 while (true)
                 {
-                    var message = Frames.Read(_stream);
+                    var message = reader.Read();
                     if (message == null) break;
+
+                    if (message is HelloMessage hello)
+                    {
+                        _daemon = hello;
+
+                        if (hello.Protocol != MessageJson.Protocol)
+                        {
+                            reason = $"the daemon ({hello.Build}) speaks protocol {hello.Protocol}, this client " +
+                                     $"{MessageJson.Protocol}: build them from the same sources";
+                            break;
+                        }
+                    }
+
+                    // The daemon turns a client away with a refused Hello: one is already connected.
+                    if (message is RefusedReply refused && refused.Request == MessageType.Hello)
+                        reason = refused.Reason;
 
                     if (message is StatusReport status) _lastStatus = status;
                     Received.Add(message);
                 }
             }
-            catch (IOException)
+            catch (IOException lost)
             {
+                reason = $"connection lost: {lost.Message}";
             }
             catch (ObjectDisposedException)
             {
+                reason = "closed by this client";
             }
-            catch (FormatException)
+            catch (FormatException garbled)
             {
-                // A daemon of another protocol version; nothing more can be read.
+                reason = $"the daemon sent something this client cannot read: {garbled.Message}";
             }
 
+            _disconnectReason = reason;
             _connected = false;
+            _tcp.Close();
         }
 
         public void Dispose()

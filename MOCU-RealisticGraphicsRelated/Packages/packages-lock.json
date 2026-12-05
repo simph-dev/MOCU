@@ -17,7 +17,9 @@
       "version": "file:../../src/Simph.MotionLink",
       "depth": 0,
       "source": "local",
-      "dependencies": {}
+      "dependencies": {
+        "com.unity.nuget.newtonsoft-json": "3.2.2"
+      }
     },
     "com.unity.2d.sprite": {
       "version": "1.0.0",

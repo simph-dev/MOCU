@@ -48,6 +48,9 @@ namespace Simph.Core.MotionProtocol
         Stop = 5,
         Heartbeat = 6,
 
+        /// <summary>The first message each way on a new connection.</summary>
+        Hello = 7,
+
         Status = 101,
         Prepared = 102,
         Started = 103,
@@ -60,6 +63,34 @@ namespace Simph.Core.MotionProtocol
     public abstract class Message
     {
         public abstract MessageType Type { get; }
+    }
+
+
+    /// <summary>
+    /// The first message each side sends on a new connection. The daemon is built
+    /// apart from Unity and outlives it, so the two may be of different versions;
+    /// a side that finds another protocol says why and closes, rather than misread
+    /// what follows.
+    /// </summary>
+    public sealed class HelloMessage : Message
+    {
+        public HelloMessage(int protocol, string program, string build)
+        {
+            Protocol = protocol;
+            Program = program ?? string.Empty;
+            Build = build ?? string.Empty;
+        }
+
+        /// <summary>Goes up whenever a message changes in a way the other side would misread.</summary>
+        public int Protocol { get; }
+
+        /// <summary>"Simph.Motion", "Unity", "console client"...</summary>
+        public string Program { get; }
+
+        /// <summary>The sender's version, for the logs.</summary>
+        public string Build { get; }
+
+        public override MessageType Type => MessageType.Hello;
     }
 
 
@@ -163,23 +194,57 @@ namespace Simph.Core.MotionProtocol
     // ------------------------------------------------------------------- replies
 
     /// <summary>
-    /// The daemon's state, sent on every change and every 100 ms, so it doubles as
-    /// the daemon's heartbeat.
+    /// How the daemon's loop went between two status reports: what the live
+    /// dashboard shows as packets per second and lateness.
+    /// </summary>
+    public readonly struct LoopCounts
+    {
+        public LoopCounts(int slotsSent, int slotsDropped, int repliesReceived, double lateMaxMicroseconds)
+        {
+            SlotsSent = slotsSent;
+            SlotsDropped = slotsDropped;
+            RepliesReceived = repliesReceived;
+            LateMaxMicroseconds = lateMaxMicroseconds;
+        }
+
+        /// <summary>Commands sent to the MBC, one per slot of 1 ms.</summary>
+        public int SlotsSent { get; }
+
+        /// <summary>Slots skipped because the loop woke too late for them.</summary>
+        public int SlotsDropped { get; }
+
+        /// <summary>Status responses that came back from the MBC.</summary>
+        public int RepliesReceived { get; }
+
+        /// <summary>The latest a command left after its slot was due.</summary>
+        public double LateMaxMicroseconds { get; }
+    }
+
+    /// <summary>
+    /// The daemon's state, sent on every change, every 10 ms while the platform may
+    /// be up and every 100 ms while it is down. It doubles as the daemon's heartbeat
+    /// and is what Unity draws the platform from.
     /// </summary>
     public sealed class StatusReport : Message
     {
         /// <summary>For <see cref="MachineStateCode"/> before the MBC has replied.</summary>
         public const byte NoMachineState = 0xFF;
 
-        public StatusReport(ServiceState state, byte machineStateCode, Pose6 pose,
-            int preparedMovementId, int currentMovementId, string detail)
+        public StatusReport(ServiceState state, byte machineStateCode, Pose6 pose, Pose6? reportedPose,
+            double replyAgeMilliseconds, int preparedMovementId, int currentMovementId, string detail,
+            Timestamp at, LoopCounts loop, string problem)
         {
             State = state;
             MachineStateCode = machineStateCode;
             Pose = pose;
+            ReportedPose = reportedPose;
+            ReplyAgeMilliseconds = replyAgeMilliseconds;
             PreparedMovementId = preparedMovementId;
             CurrentMovementId = currentMovementId;
             Detail = detail ?? string.Empty;
+            At = at;
+            Loop = loop;
+            Problem = problem ?? string.Empty;
         }
 
         public ServiceState State { get; }
@@ -190,6 +255,16 @@ namespace Simph.Core.MotionProtocol
         /// <summary>The pose being commanded now.</summary>
         public Pose6 Pose { get; }
 
+        /// <summary>
+        /// Where the MBC last said the platform is, from the DOF feedback in its
+        /// replies; null before the first such reply. Trails the command by the
+        /// platform's own lag, about 107 ms.
+        /// </summary>
+        public Pose6? ReportedPose { get; }
+
+        /// <summary>How old the MBC's last reply is; infinite before the first.</summary>
+        public double ReplyAgeMilliseconds { get; }
+
         /// <summary>The movement prepared and waiting for Start, or 0.</summary>
         public int PreparedMovementId { get; }
 
@@ -198,6 +273,18 @@ namespace Simph.Core.MotionProtocol
 
         /// <summary>Why the state is what it is, in words, such as "client lost; parking in 7 s".</summary>
         public string Detail { get; }
+
+        /// <summary>The slot this report was made in, on the clock both processes share.</summary>
+        public Timestamp At { get; }
+
+        /// <summary>The loop since the previous report.</summary>
+        public LoopCounts Loop { get; }
+
+        /// <summary>
+        /// Something wrong besides the state, such as "telemetry is not being
+        /// written: disk full"; empty when nothing is.
+        /// </summary>
+        public string Problem { get; }
 
         public override MessageType Type => MessageType.Status;
     }

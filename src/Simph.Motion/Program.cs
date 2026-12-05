@@ -24,29 +24,44 @@ namespace Simph.Motion
         /// <summary>Exit code of a daemon that found another one running and left everything alone.</summary>
         public const int ExitAnotherDaemonRuns = 3;
 
+        /// <summary>Exit code of a daemon that ended on a fault of its own; events.log says which.</summary>
+        public const int ExitFailed = 4;
+
+        /// <summary>
+        /// How long the platform may be down with no client before the daemon leaves:
+        /// Unity stops it when it quits, and this ends it when Unity is gone without
+        /// saying so. A minute, so that restarting Unity does not restart the daemon.
+        /// </summary>
+        public static readonly TimeSpan DefaultIdleExit = TimeSpan.FromSeconds(60);
+
         private const string Usage =
 @"Simph.Motion - the motion daemon: streams to the MBC at 1 kHz and takes movements
-from one client (Unity, or the console client below) over loopback TCP.
+from one client (Unity, or the console client below) over loopback TCP, one JSON
+object per line.
 
   Simph.Motion [options]           run the daemon
   Simph.Motion client [--port N]   console client: engage, park, stop, move, back, status, quit
 
 Options:
-  --setup FILE   rig setup (default rig-setup.json next to the exe)
-  --port N       client port on 127.0.0.1 (default 47210)
-  --logs DIR     where each run's folder goes (default motion-logs)
-  --fake-mbc     talk to a simulated MBC on loopback instead of the platform
-  --quiet        do not echo events.log to the console
-  --run-seconds S  park if up and exit after S seconds, for unattended checks
+  --setup FILE      rig setup (default rig-setup.json next to the exe)
+  --port N          client port on 127.0.0.1 (default 47210)
+  --logs DIR        where each run's folder goes (default motion-logs)
+  --fake-mbc        talk to a simulated MBC on loopback instead of the platform
+  --quiet           do not echo events.log to the console
+  --idle-exit S     leave once the platform has been down with no client for S
+                    seconds (default 60; 0 never)
+  --run-seconds S   park if up and exit after S seconds, for unattended checks
 
-Every slot also goes into the shared memory ""Simph.Motion.Telemetry"" for Unity.
-Ctrl+C parks the platform if it is up (back to neutral first) and exits once it
-is down; a second Ctrl+C drops the stream, and the MBC parks by itself after its
-timeout. Unity's menu Simph > Motion daemon > Stop asks the same as the first
-Ctrl+C. Closing the window ends the daemon at once, without parking.
+Each run's folder holds run.json, events.log (JSON lines) and the whole stream in
+sent.csv.gz and received.csv.gz. Ctrl+C parks the platform if it is up (back to
+neutral first) and exits once it is down; a second Ctrl+C drops the stream, and
+the MBC parks by itself after its timeout. Unity starts the daemon without a
+window and stops it the same way as the first Ctrl+C, from its menu and when it
+quits. Closing a window the daemon runs in ends it at once, without parking.
 
 One daemon runs per machine: a second one exits at once with code 3 and touches
-nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs.";
+nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs,
+4 the daemon failed (events.log says where).";
 
         public static int Main(string[] args)
         {
@@ -61,6 +76,7 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
             string logs = "motion-logs";
             bool fake = false, quiet = false, client = false;
             double? runSeconds = null;
+            TimeSpan? idleExit = DefaultIdleExit;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -73,6 +89,11 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
                     case "--setup": setupPath = args[++i]; break;
                     case "--logs": logs = args[++i]; break;
                     case "--run-seconds": runSeconds = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
+
+                    case "--idle-exit":
+                        double idleSeconds = double.Parse(args[++i], CultureInfo.InvariantCulture);
+                        idleExit = idleSeconds > 0 ? TimeSpan.FromSeconds(idleSeconds) : (TimeSpan?)null;
+                        break;
                     default:
                         Console.Error.WriteLine($"Unknown argument {args[i]}.");
                         Console.Error.WriteLine(Usage);
@@ -92,15 +113,16 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
                 return 2;
             }
 
-            return client ? ConsoleClient.Run(port, setup) : RunDaemon(setup, port, logs, fake, quiet, runSeconds);
+            return client ? ConsoleClient.Run(port, setup) : RunDaemon(setup, port, logs, fake, quiet, runSeconds, idleExit);
         }
 
-        private static int RunDaemon(RigSetup setup, int port, string logs, bool fake, bool quiet, double? runSeconds)
+        private static int RunDaemon(RigSetup setup, int port, string logs, bool fake, bool quiet, double? runSeconds,
+            TimeSpan? idleExit)
         {
-            // Before anything else, with the simulated MBC too: the telemetry ring and the
-            // client port are the machine's, and a second daemon used to rewrite the
-            // ring's header under the first before failing on the port. Released last,
-            // after the daemon below has stopped and closed its ports.
+            // Before anything else, with the simulated MBC too: the MBC, its UDP port and
+            // the client port are the machine's, and a second daemon used to get in the
+            // first one's way before failing on the port. Released last, after the daemon
+            // below has stopped and closed its ports.
             using var instance = DaemonInstance.TryAcquire();
             if (instance == null)
             {
@@ -139,7 +161,8 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
             uint statusWord = StatusResponseWord.Build(1000,
                 StatusResponseWord.FeedbackLength | StatusResponseWord.FeedbackDof | StatusResponseWord.FeedbackActuator);
 
-            using var daemon = new MotionDaemon(new DaemonOptions(setup, host, mbc, port, folder, statusWord, echoEvents: !quiet));
+            using var daemon = new MotionDaemon(new DaemonOptions(setup, host, mbc, port, folder, statusWord,
+                echoEvents: !quiet, idleExit: idleExit, simulatedMbc: fake));
 
             int interrupts = 0;
             Console.CancelKeyPress += (_, e) =>
@@ -149,9 +172,9 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
                 else daemon.DropStream();
             };
 
-            // Unity's menu asks through the instance's event (DaemonInstance.RequestShutdown),
-            // because the daemon outlives Unity and its console may be out of sight. The same
-            // request as the first Ctrl+C; asking twice does not drop the stream.
+            // Unity asks through the instance's event (DaemonInstance.RequestShutdown): it
+            // starts the daemon without a window, and the one client place may be taken.
+            // The same request as the first Ctrl+C; asking twice does not drop the stream.
             var shutdownWatcher = new Thread(() =>
             {
                 instance.ShutdownRequested.WaitOne();
@@ -172,7 +195,7 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
             }
 
             fakeMbc?.Dispose();
-            return 0;
+            return daemon.Failure == null ? 0 : ExitFailed;
         }
 
         /// <summary>"pid 1234, started 18:02:11", for each other Simph.Motion process, so the clone can be found and closed.</summary>
@@ -199,11 +222,12 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
     {
         public static int Run(int port, RigSetup setup)
         {
-            using var client = new MotionClient(port);
+            using var client = new MotionClient(port, "console client");
             var clock = new SystemClock();
             int nextId = 1;
             var printer = new Thread(() => Print(client)) { IsBackground = true };
             printer.Start();
+            new Thread(() => WatchConnection(client)) { IsBackground = true }.Start();
 
             Console.WriteLine("commands: engage | park | stop | status | wait seconds | move [headingDeg] [distanceM] [seconds] | back [seconds] | quit");
 
@@ -282,12 +306,19 @@ nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs
             }
         }
 
+        private static void WatchConnection(MotionClient client)
+        {
+            while (client.Connected) Thread.Sleep(100);
+            Console.WriteLine($"disconnected: {client.DisconnectReason}");
+        }
+
         private static string Describe(Message? message)
         {
             switch (message)
             {
                 case null: return "no status yet";
-                case StatusReport s: return $"[{s.State}] {s.Detail}";
+                case HelloMessage m: return $"daemon {m.Program} {m.Build}, protocol {m.Protocol}";
+                case StatusReport s: return $"[{s.State}] {s.Detail}{(s.Problem.Length > 0 ? $" (problem: {s.Problem})" : "")}";
                 case PreparedReply m: return $"prepared {m.MovementId}";
                 case StartedReply m: return $"started {m.MovementId}";
                 case RefusedReply m: return $"refused {m.Request} {m.MovementId}: {m.Reason}";

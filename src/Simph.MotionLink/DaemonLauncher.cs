@@ -33,15 +33,21 @@ namespace Simph.MotionLink
     /// the lab machine, 2026-11-30), and a process started the usual way joins its
     /// parent's job. A job can be set to kill every process in it when it closes, and
     /// the daemon must outlive Unity to bring the platform down. So the daemon is created
-    /// with CREATE_BREAKAWAY_FROM_JOB; in a console window of its own, where Ctrl+C parks
-    /// the platform as when the daemon is started by hand; and inheriting none of the
-    /// starter's handles, so no socket or file the starter left inheritable stays open in it.
+    /// with CREATE_BREAKAWAY_FROM_JOB, and inheriting none of the starter's handles, so
+    /// no socket or file the starter left inheritable stays open in it.
+    ///
+    /// Without a window (CREATE_NO_WINDOW): a daemon has no use for one, and a window
+    /// can be closed. Closing it ended the daemon in 23 to 56 ms with nothing logged and
+    /// the platform left up (measured 2026-12-01 with the simulated MBC), and the window
+    /// opened in Windows Terminal, where its close button cannot be taken away. It is
+    /// stopped through <see cref="DaemonInstance.RequestShutdown"/>, and leaves by itself
+    /// when idle; its events.log says what it does.
     ///
     /// Windows only, like the rest of the rig.
     /// </summary>
     public static class DaemonLauncher
     {
-        private const uint CreateNewConsole = 0x00000010;
+        private const uint CreateNoWindow = 0x08000000;
         private const uint CreateBreakawayFromJob = 0x01000000;
         private const int ErrorAccessDenied = 5;
 
@@ -57,14 +63,14 @@ namespace Simph.MotionLink
             string folder = Path.GetDirectoryName(fullPath);
             string commandLine = $"\"{fullPath}\" {arguments}";
 
-            int error = Create(commandLine, folder, CreateNewConsole | CreateBreakawayFromJob, out int processId);
+            int error = Create(commandLine, folder, CreateNoWindow | CreateBreakawayFromJob, out int processId);
             if (error == 0) return new DaemonStart(processId, leftStartersJob: true);
             if (error != ErrorAccessDenied) throw new Win32Exception(error);
 
             // The starter's job does not allow leaving it. Starting the daemon inside it
             // is still better than not starting it; the caller is told, and the daemon
             // writes into its events.log whether its job would kill it.
-            error = Create(commandLine, folder, CreateNewConsole, out processId);
+            error = Create(commandLine, folder, CreateNoWindow, out processId);
             if (error == 0) return new DaemonStart(processId, leftStartersJob: false);
             throw new Win32Exception(error);
         }

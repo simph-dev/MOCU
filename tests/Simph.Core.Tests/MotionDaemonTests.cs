@@ -31,13 +31,12 @@ public class MotionDaemonTests
         public readonly SystemClock Clock = new SystemClock();
         public readonly FakeMbcServer Mbc;
         public readonly MotionDaemon Daemon;
-        public readonly string Folder = Path.Combine(Path.GetTempPath(), "simph-motion-" + Guid.NewGuid().ToString("N"));
+        public readonly string Folder;
 
-        /// <summary>Each bench its own ring, so that tests and a daemon running for real never share one.</summary>
-        public readonly string Ring = "Simph.Motion.Telemetry.test-" + Guid.NewGuid().ToString("N");
-
-        public Bench()
+        public Bench(TimeSpan? idleExit = null, string? folder = null, bool startMbc = true)
         {
+            Folder = folder ?? Path.Combine(Path.GetTempPath(), "simph-motion-" + Guid.NewGuid().ToString("N"));
+
             Mbc = new FakeMbcServer(new IPEndPoint(IPAddress.Loopback, 0), Clock, new MbcTimings(
                 powerUp: TimeSpan.FromMilliseconds(200), rise: TimeSpan.FromMilliseconds(300),
                 park: TimeSpan.FromMilliseconds(300), parkTail: TimeSpan.FromMilliseconds(100)));
@@ -45,8 +44,10 @@ public class MotionDaemonTests
             Daemon = new MotionDaemon(new DaemonOptions(RigSetup.Load(RigSetup.DefaultPath),
                 new IPEndPoint(IPAddress.Loopback, 0), Mbc.EndPoint, 0, Folder,
                 StatusResponseWord.Build(1000), new ServiceTimings(lostClientHold: TimeSpan.FromSeconds(1)),
-                echoEvents: false, telemetryRingName: Ring));
+                echoEvents: false, idleExit: idleExit, simulatedMbc: true));
         }
+
+        public string Events => File.ReadAllText(Path.Combine(Folder, "events.log"));
 
         public MotionClient Connect()
         {
@@ -118,39 +119,63 @@ public class MotionDaemonTests
         Assert.Equal(ReceivedCsv.Header, FirstLine(Path.Combine(bench.Folder, "received.csv.gz")));
     }
 
-    /// <summary>What Unity will see: every slot of the loop, in order, with the engage in it.</summary>
+    /// <summary>
+    /// What Unity draws the platform and the loop's dashboard from: a status every
+    /// 10 ms while the platform is up, with the MBC's own pose and the loop's counts.
+    /// </summary>
     [Fact]
-    public void The_telemetry_ring_carries_every_slot_to_a_reader()
+    public void While_up_the_status_comes_every_10_ms_with_the_reported_pose_and_the_loop()
     {
         using var bench = new Bench();
-        using var ring = TelemetryRingReader.TryOpen(bench.Ring, out string reason);
-        Assert.True(ring != null, reason);
         using var client = bench.Connect();
+        bench.Engage(client);
 
-        var records = new List<TelemetryRecord>();
-        client.Send(new EngageRequest());
-
-        var deadline = DateTime.UtcNow + Wait;
-        while (!records.Any(r => r.State == ServiceState.Holding))
+        var statuses = new List<StatusReport>();
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(1);
+        while (DateTime.UtcNow < until)
         {
-            Assert.True(DateTime.UtcNow < deadline, "no Holding in the ring");
-            ring!.ReadNew(records);
-            Thread.Sleep(11);   // a 90 Hz frame
+            var status = client.WaitFor<StatusReport>(TimeSpan.FromMilliseconds(200));
+            if (status != null) statuses.Add(status);
         }
 
-        Assert.Equal(0, ring!.Lost);
-        for (int i = 1; i < records.Count; i++)
+        Assert.InRange(statuses.Count, 80, 120);
+        Assert.All(statuses, s => Assert.NotNull(s.ReportedPose));
+
+        // Between them the reports account for every slot of the loop.
+        int sent = statuses.Skip(1).Sum(s => s.Loop.SlotsSent + s.Loop.SlotsDropped);
+        double spanMs = (statuses.Last().At.Nanoseconds - statuses.First().At.Nanoseconds) / 1e6;
+        Assert.InRange(sent, spanMs - 1, spanMs + 1);
+        Assert.All(statuses.Skip(1), s => Assert.True(s.Loop.RepliesReceived > 0));
+        Assert.Equal(string.Empty, statuses.Last().Problem);
+    }
+
+    /// <summary>The daemon's own pieces of a run, beside the telemetry: run.json and events.log as JSON lines.</summary>
+    [Fact]
+    public void Each_run_says_what_it_was_and_logs_every_event_as_a_line_of_JSON()
+    {
+        var bench = new Bench();
+        using (var client = bench.Connect())
         {
-            // One record per pass of the loop; a slot the loop dropped shows as 2 ms between them.
-            Assert.Equal(records[i - 1].Index + 1, records[i].Index);
-            long stepNs = records[i].Slot.Nanoseconds - records[i - 1].Slot.Nanoseconds;
-            Assert.True(stepNs > 0 && stepNs % 1_000_000 == 0, $"{stepNs} ns between slots");
+            bench.Engage(client);
         }
 
-        Assert.Contains(records, r => r.State == ServiceState.Engaging && r.MachineStateCode == (byte)MachineState.Standby);
-        var last = records.Last();
-        Assert.Equal((byte)MachineState.Engaged, last.MachineStateCode);
-        Assert.True(last.HasReply && last.HasReportedPose);
+        bench.Daemon.RequestShutdown("the test");
+        bench.Daemon.WaitUntilStopped();
+        bench.Daemon.Dispose();
+
+        var run = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(Path.Combine(bench.Folder, "run.json")));
+        Assert.True(run.Value<bool>("simulatedMbc"));
+        Assert.Equal(MessageJson.Protocol, run.Value<int>("protocol"));
+        Assert.True(run.Value<long>("originNs") > 0);
+
+        var lines = File.ReadAllLines(Path.Combine(bench.Folder, "events.log"));
+        var events = lines.Select(Newtonsoft.Json.Linq.JObject.Parse).ToList();
+        Assert.Contains(events, e => e.Value<string>("kind") == "request" && e["msg"]?.Value<string>("type") == "Engage");
+        Assert.Contains(events, e => e.Value<string>("kind") == "state" && e["msg"]?.Value<string>("state") == "Holding");
+        Assert.All(events, e => Assert.True(e.Value<double>("tS") >= 0));
+
+        bench.Mbc.Dispose();
+        Directory.Delete(bench.Folder, recursive: true);
     }
 
     /// <summary>
@@ -217,6 +242,173 @@ public class MotionDaemonTests
         bench.Daemon.Dispose();
         Assert.Contains("MBC fault words 00000001 00000000 00000000 in Fault2",
             File.ReadAllText(Path.Combine(bench.Folder, "events.log")));
+    }
+
+    private static void WaitUntilStopped(MotionDaemon daemon, TimeSpan limit)
+    {
+        var deadline = DateTime.UtcNow + limit;
+        while (!daemon.HasStopped)
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"the daemon still runs after {limit.TotalSeconds:F0} s");
+            Thread.Sleep(20);
+        }
+    }
+
+    [Fact]
+    public void With_the_platform_down_and_no_client_the_daemon_leaves_by_itself()
+    {
+        using var bench = new Bench(idleExit: TimeSpan.FromMilliseconds(500));
+
+        WaitUntilStopped(bench.Daemon, TimeSpan.FromSeconds(5));
+        bench.Daemon.Dispose();
+        Assert.Contains("idleness", bench.Events);
+    }
+
+    [Fact]
+    public void A_client_keeps_the_daemon_from_leaving_when_idle()
+    {
+        using var bench = new Bench(idleExit: TimeSpan.FromMilliseconds(500));
+        using var client = bench.Connect();
+
+        Thread.Sleep(1500);
+        Assert.False(bench.Daemon.HasStopped);
+    }
+
+    /// <summary>
+    /// Fable's finding 6 (2026-12-01): a shutdown while the MBC was silent ended the
+    /// loop at once as if the platform were down, with nothing said. Now it parks if
+    /// it can, and leaves a silent MBC to its own timeout only after 5 s, in words.
+    /// </summary>
+    [Fact]
+    public void A_shutdown_with_the_MBC_silent_and_the_platform_up_waits_then_says_it_leaves_it_to_the_MBC()
+    {
+        using var bench = new Bench();
+        using var client = bench.Connect();
+        bench.Engage(client);
+
+        bench.Mbc.Answering = false;
+        bench.Daemon.RequestShutdown("the test");
+
+        Thread.Sleep(2000);
+        Assert.False(bench.Daemon.HasStopped);
+
+        WaitUntilStopped(bench.Daemon, TimeSpan.FromSeconds(8));
+        bench.Daemon.Dispose();
+        Assert.Contains("leaving with the MBC silent", bench.Events);
+    }
+
+    [Fact]
+    public void A_client_of_another_protocol_hears_the_daemon_s_and_is_closed()
+    {
+        using var bench = new Bench();
+        using var tcp = new System.Net.Sockets.TcpClient();
+        tcp.Connect(IPAddress.Loopback, bench.Daemon.ClientPort);
+        var stream = tcp.GetStream();
+
+        Frames.Write(stream, new HelloMessage(1, "an old Unity", "test"));
+
+        var reader = new FrameReader(stream);
+        var hello = Assert.IsType<HelloMessage>(reader.Read());
+        Assert.Equal(MessageJson.Protocol, hello.Protocol);
+        Assert.Equal("Simph.Motion", hello.Program);
+
+        Message? next;
+        try { next = reader.Read(); }
+        catch (IOException) { next = null; }
+        Assert.Null(next);
+
+        bench.Daemon.Dispose();
+        Assert.Contains("speaks protocol 1", bench.Events);
+    }
+
+    [Fact]
+    public void A_client_tells_why_a_daemon_of_another_protocol_closed_on_it()
+    {
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        var server = new Thread(() =>
+        {
+            using var accepted = listener.AcceptTcpClient();
+            Frames.Write(accepted.GetStream(), new HelloMessage(99, "Simph.Motion", "from the future"));
+            Thread.Sleep(500);
+        });
+        server.Start();
+
+        using var client = new MotionClient(port);
+        var deadline = DateTime.UtcNow + Wait;
+        while (client.Connected) { Assert.True(DateTime.UtcNow < deadline); Thread.Sleep(10); }
+
+        Assert.Contains("speaks protocol 99", client.DisconnectReason);
+        server.Join();
+        listener.Stop();
+    }
+
+    /// <summary>Fable's finding 2: a disk that fails ended the daemon, and only while the platform was up.</summary>
+    [Fact]
+    public void A_log_folder_that_cannot_be_written_is_reported_and_the_platform_still_runs()
+    {
+        // A file where the run's folder should go: nothing can be created in it.
+        string blocker = Path.GetTempFileName();
+
+        try
+        {
+            using var bench = new Bench(folder: blocker);
+            using var client = bench.Connect();
+            bench.Engage(client);
+
+            var status = client.WaitFor<StatusReport>(Wait, s => s.Problem.Length > 0);
+            Assert.NotNull(status);
+            Assert.Contains("telemetry is not being written", status!.Problem);
+
+            client.Send(new ParkRequest());
+            Assert.NotNull(client.WaitForState(ServiceState.Ready, Wait));
+        }
+        finally
+        {
+            File.Delete(blocker);
+        }
+    }
+
+    /// <summary>
+    /// Fable's finding 5: the old connection's Disconnected could reach the loop after
+    /// the new one's Connected and wipe what the new client had prepared. Now it is
+    /// delivered before the place is free, and Connected only after Hello.
+    /// </summary>
+    [Fact]
+    public void A_client_that_reconnects_at_once_keeps_what_it_prepares()
+    {
+        using var bench = new Bench();
+        using (var first = bench.Connect()) bench.Engage(first);
+
+        for (int round = 1; round <= 5; round++)
+        {
+            var client = ConnectWhenFree(bench);
+            client.Send(PrepareRequest.For(round, LabSetup.Intended()));
+            Assert.NotNull(client.WaitFor<PreparedReply>(Wait, r => r.MovementId == round));
+
+            Thread.Sleep(200);
+            var status = client.WaitFor<StatusReport>(Wait);
+            Assert.Equal(round, status!.PreparedMovementId);
+            Assert.Equal(ServiceState.Holding, status.State);
+            client.Dispose();
+        }
+    }
+
+    /// <summary>Connects again and again until the daemon has let the last client go.</summary>
+    private static MotionClient ConnectWhenFree(Bench bench)
+    {
+        var deadline = DateTime.UtcNow + Wait;
+
+        while (true)
+        {
+            var client = new MotionClient(bench.Daemon.ClientPort);
+            if (client.WaitFor<StatusReport>(TimeSpan.FromMilliseconds(300)) != null) return client;
+
+            client.Dispose();
+            Assert.True(DateTime.UtcNow < deadline, "the daemon never took the client back");
+        }
     }
 
     private static string? FirstLine(string gzipPath)

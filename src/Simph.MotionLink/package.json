@@ -1,7 +1,10 @@
 {
   "name": "com.simph.motionlink",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Simph Motion Link",
-  "description": "Unity's end of the link to the motion daemon Simph.Motion: the TCP client and the telemetry ring reader. No reference to Unity; compiled by Unity through Simph.MotionLink.asmdef and by the .NET SDK for the daemon and the tests. Needs com.simph.core in the same manifest.",
-  "unity": "6000.6"
+  "description": "Unity's end of the link to the motion daemon Simph.Motion: the TCP client speaking lines of JSON, the one-daemon lock and the launcher. No reference to Unity; compiled by Unity through Simph.MotionLink.asmdef and by the .NET SDK for the daemon and the tests. Needs com.simph.core in the same manifest.",
+  "unity": "6000.6",
+  "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.2"
+  }
 }
