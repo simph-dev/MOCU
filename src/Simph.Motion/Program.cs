@@ -21,6 +21,9 @@ namespace Simph.Motion
         /// <summary>The loopback port clients connect to unless told otherwise.</summary>
         public const int DefaultPort = MotionClient.DefaultPort;
 
+        /// <summary>Exit code of a daemon that found another one running and left everything alone.</summary>
+        public const int ExitAnotherDaemonRuns = 3;
+
         private const string Usage =
 @"Simph.Motion - the motion daemon: streams to the MBC at 1 kHz and takes movements
 from one client (Unity, or the console client below) over loopback TCP.
@@ -39,7 +42,11 @@ Options:
 Every slot also goes into the shared memory ""Simph.Motion.Telemetry"" for Unity.
 Ctrl+C parks the platform if it is up (back to neutral first) and exits once it
 is down; a second Ctrl+C drops the stream, and the MBC parks by itself after its
-timeout.";
+timeout. Unity's menu Simph > Motion daemon > Stop asks the same as the first
+Ctrl+C. Closing the window ends the daemon at once, without parking.
+
+One daemon runs per machine: a second one exits at once with code 3 and touches
+nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs.";
 
         public static int Main(string[] args)
         {
@@ -90,6 +97,17 @@ timeout.";
 
         private static int RunDaemon(RigSetup setup, int port, string logs, bool fake, bool quiet, double? runSeconds)
         {
+            // Before anything else, with the simulated MBC too: the telemetry ring and the
+            // client port are the machine's, and a second daemon used to rewrite the
+            // ring's header under the first before failing on the port. Released last,
+            // after the daemon below has stopped and closed its ports.
+            using var instance = DaemonInstance.TryAcquire();
+            if (instance == null)
+            {
+                Console.Error.WriteLine($"Another motion daemon is running ({DescribeOtherDaemons()}); this one exits and touches nothing.");
+                return ExitAnotherDaemonRuns;
+            }
+
             // High for this process only (architecture D5): other processes keep
             // their priorities, unlike MOCU-MoogControl's SystemOptimizer, which
             // lowered theirs.
@@ -127,14 +145,25 @@ timeout.";
             Console.CancelKeyPress += (_, e) =>
             {
                 e.Cancel = true;
-                if (Interlocked.Increment(ref interrupts) == 1) daemon.RequestShutdown();
+                if (Interlocked.Increment(ref interrupts) == 1) daemon.RequestShutdown("Ctrl+C");
                 else daemon.DropStream();
             };
+
+            // Unity's menu asks through the instance's event (DaemonInstance.RequestShutdown),
+            // because the daemon outlives Unity and its console may be out of sight. The same
+            // request as the first Ctrl+C; asking twice does not drop the stream.
+            var shutdownWatcher = new Thread(() =>
+            {
+                instance.ShutdownRequested.WaitOne();
+                daemon.RequestShutdown("a request through DaemonInstance.RequestShutdown");
+            })
+            { IsBackground = true, Name = "motion-shutdown-request" };
+            shutdownWatcher.Start();
 
             Console.WriteLine($"Simph.Motion: clients on 127.0.0.1:{daemon.ClientPort}, log {Path.GetFullPath(folder)}");
             if (runSeconds.HasValue)
             {
-                using var timer = new Timer(_ => daemon.RequestShutdown(), null, TimeSpan.FromSeconds(runSeconds.Value), Timeout.InfiniteTimeSpan);
+                using var timer = new Timer(_ => daemon.RequestShutdown("--run-seconds"), null, TimeSpan.FromSeconds(runSeconds.Value), Timeout.InfiniteTimeSpan);
                 daemon.WaitUntilStopped();
             }
             else
@@ -144,6 +173,19 @@ timeout.";
 
             fakeMbc?.Dispose();
             return 0;
+        }
+
+        /// <summary>"pid 1234, started 18:02:11", for each other Simph.Motion process, so the clone can be found and closed.</summary>
+        private static string DescribeOtherDaemons()
+        {
+            int self = Environment.ProcessId;
+            var others = System.Diagnostics.Process.GetProcessesByName("Simph.Motion")
+                .Where(p => p.Id != self)
+                .Select(p => $"pid {p.Id}, started {p.StartTime:HH:mm:ss}")
+                .ToList();
+
+            // The lock is held but no process by this name: a daemon started under another exe name, or one exiting just now.
+            return others.Count > 0 ? string.Join("; ", others) : "no Simph.Motion process found by name";
         }
     }
 

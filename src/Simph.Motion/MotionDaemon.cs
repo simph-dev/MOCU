@@ -112,6 +112,7 @@ namespace Simph.Motion
 
             _events.Write(_clock.Now, $"daemon up: mbc {options.Mbc}, host {options.Host}, clients on 127.0.0.1:{_clients.Port}, " +
                                       $"telemetry ring {options.TelemetryRingName}");
+            _events.Write(_clock.Now, $"process {Environment.ProcessId}: {ProcessJob.Describe()}");
             foreach (var calibration in options.Setup.Calibrations)
                 _events.Write(_clock.Now, $"calibration {calibration}");
 
@@ -124,12 +125,15 @@ namespace Simph.Motion
         /// <summary>True once the loop has ended: parked after a shutdown, or the stream dropped.</summary>
         public bool HasStopped => _finishedRunning;
 
-        /// <summary>Parks the platform if it is up, then ends the loop once it is down.</summary>
-        public void RequestShutdown()
+        /// <summary>
+        /// Parks the platform if it is up, then ends the loop once it is down.
+        /// <paramref name="requestedBy"/> goes to events.log, so a run's end can be traced.
+        /// </summary>
+        public void RequestShutdown(string requestedBy)
         {
             _shutdownRequested = true;
             _inbox.Enqueue(Inbound.Shutdown());
-            _events.Write(_clock.Now, "shutdown requested: parking if up, then exiting");
+            _events.Write(_clock.Now, $"shutdown requested by {requestedBy}: parking if up, then exiting");
         }
 
         /// <summary>Ends the stream at once; the MBC parks by itself after its timeout.</summary>

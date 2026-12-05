@@ -105,7 +105,7 @@ public class MotionDaemonTests
         client.Send(new ParkRequest());
         Assert.NotNull(client.WaitForState(ServiceState.Ready, Wait));
 
-        bench.Daemon.RequestShutdown();
+        bench.Daemon.RequestShutdown("the test");
         bench.Daemon.WaitUntilStopped();
         bench.Daemon.Dispose();
 

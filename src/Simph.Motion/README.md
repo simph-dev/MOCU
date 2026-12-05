@@ -15,6 +15,33 @@ Simph.Motion --fake-mbc             a simulated MBC on loopback, nobody near the
 Simph.Motion client                 console client: engage, park, stop, move, back, wait, status, quit
 ```
 
+One daemon runs per machine. It takes the lock `Global\Simph.Motion` before it touches
+anything and holds it until it exits; a second daemon, with the simulated MBC too, prints
+the first one's process id and exits with code 3. Without the lock, a second daemon
+rewrote the telemetry ring's header under the first one and then died on the taken client
+port (measured 2026-11-30 with the simulated MBC). Exit codes: 0 done, 2 bad arguments or
+rig setup, 3 another daemon runs.
+
+Unity starts it through `DaemonLauncher` (`src/Simph.MotionLink`), outside Unity's
+Windows job, so that it outlives the Editor; the second line of `events.log` says whether
+the daemon sits in a job that would kill it when the job closes. Until the Unity side
+starts it by itself, the menu `Simph > Motion daemon` in the Unity project starts the
+Debug build in `build/` (the path Windows Firewall already admits) with its logs in the
+repository's `motion-logs/`. Windows does not let a build replace the exe while it runs.
+Started from that menu on 2026-12-01, the daemon logged "not in a job" and kept running
+after Unity closed.
+
+It runs until asked to stop: `Simph > Motion daemon > Stop` in Unity
+(`DaemonInstance.RequestShutdown`, a named event the daemon waits on) or Ctrl+C in its
+window. Both park the platform first if it is up; with the simulated MBC, from 13 cm
+off neutral, the daemon was back at neutral, parked and gone 8.6 s after the request.
+Closing the window instead ends it at once without parking: 23 ms in a classic console
+window, 56 ms in Windows Terminal, nothing in `events.log` (simulated MBC, 2026-12-01).
+Started through `DaemonLauncher`, as Unity starts it, its window opens in Windows
+Terminal on this machine. While it runs,
+the loop's spin wait takes one logical processor whether or not the platform is up
+(0.999 CPU-seconds per second with the simulated MBC, parked).
+
 Clients connect to `127.0.0.1:47210` (`--port`). Each run writes a folder under
 `motion-logs/`: `events.log` always (requests, replies, changes of state, the check after
 each movement), and `sent.csv.gz` / `received.csv.gz` while the platform is powered, in
