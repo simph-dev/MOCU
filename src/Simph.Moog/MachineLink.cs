@@ -94,6 +94,9 @@ namespace Simph.Moog
     /// </summary>
     public sealed class MachineLink : IDisposable
     {
+        // SIO_UDP_CONNRESET: whether ICMP "port unreachable" surfaces as a receive error.
+        private const int UdpConnectionReset = unchecked((int)0x9800000C);
+
         private readonly Socket _socket;
         private readonly EndPoint _mbc;
         private readonly byte[] _sendBuffer = new byte[DofCommandMessage.Size];
@@ -111,6 +114,9 @@ namespace Simph.Moog
         // "something came back that we did not understand" look the same in the
         // summary, and they need different fixes.
         private volatile int _datagrams;
+        private volatile int _sendFailures;
+        private volatile int _receiveFailures;
+        private volatile string? _lastSocketError;
         private byte[]? _firstUnparsed;
         private string? _firstUnparsedFrom;
         private readonly object _unparsedLock = new object();
@@ -125,6 +131,14 @@ namespace Simph.Moog
             _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             _socket.ReceiveBufferSize = 8 * 1024 * 1024;
             _socket.SendBufferSize = 1024 * 1024;
+
+            // Windows answers a datagram to a port nobody listens on (the MBC's program
+            // not started yet) with ICMP "port unreachable" and reports it on the next
+            // receive as a reset. Without this, that ended the receive thread for good,
+            // and the daemon never heard an MBC that came up after it (2026-12-01).
+            if (OperatingSystem.IsWindows())
+                _socket.IOControl(UdpConnectionReset, new byte[] { 0, 0, 0, 0 }, null);
+
             _socket.Bind(host);
 
             _receiver = new Thread(ReceiveLoop)
@@ -168,6 +182,15 @@ namespace Simph.Moog
         /// <summary>Every datagram that reached the socket, parsed or not.</summary>
         public int DatagramCount => _datagrams;
 
+        /// <summary>Datagrams the socket refused to send (cable out, network down); they are not in <see cref="Sent"/>.</summary>
+        public int SendFailures => _sendFailures;
+
+        /// <summary>Errors the receive thread read through rather than stopping on.</summary>
+        public int ReceiveFailures => _receiveFailures;
+
+        /// <summary>The last socket error in either direction, or null.</summary>
+        public string? LastSocketError => _lastSocketError;
+
         /// <summary>
         /// The first datagram that arrived but was not a Status Response, as hex,
         /// with where it came from. Null when everything parsed.
@@ -204,12 +227,28 @@ namespace Simph.Moog
 
             for (int copy = 0; copy < copies; copy++)
             {
-                _socket.SendTo(_sendBuffer, _mbc);
+                try
+                {
+                    _socket.SendTo(_sendBuffer, _mbc);
+                }
+                catch (SocketException failed)
+                {
+                    // Counted, not thrown: the loop that called this keeps the
+                    // stream's timing, and the next slot may go through.
+                    _sendFailures++;
+                    _lastSocketError = $"send: {failed.SocketErrorCode}";
+                    continue;
+                }
+
                 var sent = _clock.Now;
+                LastSent = sent;
 
                 _sent.Enqueue(new SentRecord(slot, sequence, due, sent, pose, command, copy > 0));
             }
         }
+
+        /// <summary>When the last datagram actually left; written by the sending thread only.</summary>
+        public Timestamp LastSent { get; private set; }
 
         private void ReceiveLoop()
         {
@@ -249,11 +288,16 @@ namespace Simph.Moog
                     _received.Enqueue(new ReceivedRecord(at, response, feedback, hasFeedback, length,
                         buffer.AsSpan(0, length).ToArray()));
                 }
-                catch (SocketException)
+                catch (SocketException failed)
                 {
-                    // The socket was closed under us, or nothing was listening.
-                    // Either way the run is over; Dispose reports it.
-                    return;
+                    // Closed by Dispose: the run is over.
+                    if (_stopping.IsCancellationRequested) return;
+
+                    // Anything else is read through: a daemon lives for hours, and
+                    // a receive thread that ends leaves it deaf until restarted.
+                    _receiveFailures++;
+                    _lastSocketError = $"receive: {failed.SocketErrorCode}";
+                    Thread.Sleep(1);
                 }
                 catch (ObjectDisposedException)
                 {

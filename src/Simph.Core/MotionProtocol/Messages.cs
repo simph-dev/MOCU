@@ -7,36 +7,33 @@ using Simph.Core.Time;
 namespace Simph.Core.MotionProtocol
 {
     /// <summary>
-    /// What the motion daemon is doing, as it tells its client. The buttons of
-    /// the control panel follow it: each value says which requests it accepts.
+    /// What the motion daemon is doing, as it tells its client. Which requests
+    /// each state takes is in <see cref="RequestRules"/>, the one table of them.
     /// </summary>
     public enum ServiceState : byte
     {
-        /// <summary>No reply from the MBC. Nothing is accepted.</summary>
+        /// <summary>No reply from the MBC for over a second, whatever the daemon was doing.</summary>
         NoMachine = 0,
 
-        /// <summary>Parked with the motors off. Engage is accepted.</summary>
+        /// <summary>Parked with the motors off.</summary>
         Ready = 1,
 
         /// <summary>
         /// Rising to neutral, 12-12.7 s on this machine, the first 7 s without moving.
-        /// Park is accepted and obeyed at once (measured 2026-11-29).
+        /// Park is obeyed at once (measured 2026-11-29).
         /// </summary>
         Engaging = 2,
 
-        /// <summary>Engaged and holding a pose. Prepare, Start, Stop and Park are accepted.</summary>
+        /// <summary>Engaged and holding a pose.</summary>
         Holding = 3,
 
-        /// <summary>
-        /// A movement is started or under way. Stop and Park let it finish first;
-        /// Prepare for the next one is accepted.
-        /// </summary>
+        /// <summary>A movement is started or under way.</summary>
         Moving = 4,
 
-        /// <summary>Going home. Nothing is accepted until Ready.</summary>
+        /// <summary>Going home: back to neutral if away from it, then down.</summary>
         Parking = 5,
 
-        /// <summary>The MBC reports a fault and parks by itself. Nothing is accepted until Ready.</summary>
+        /// <summary>The MBC reports a fault and parks by itself, until it is Ready again.</summary>
         Fault = 6
     }
 

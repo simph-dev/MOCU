@@ -42,7 +42,13 @@ namespace Simph.Motion
     /// The daemon's end of the TCP link: one client at a time, on loopback only.
     /// A second client is told why and closed; two programs steering one platform
     /// is not a state the daemon should have to resolve. Prepare is worked out
-    /// here, on the connection's thread, and handed to the loop finished.
+    /// here, on the connection's thread, and handed to the loop finished, so the
+    /// loop sees requests in the order the client sent them.
+    ///
+    /// Threads: one accepts, one reads the connected client, one writes to it. A
+    /// client's own trouble (a broken connection, bytes that do not parse) ends that
+    /// connection; anything that breaks the listener itself goes to the daemon
+    /// through <c>failed</c>.
     /// </summary>
     public sealed class ClientListener : IDisposable
     {
@@ -50,19 +56,26 @@ namespace Simph.Motion
         private readonly Action<Inbound> _deliver;
         private readonly MovementPreparer _preparer;
         private readonly Action<string> _log;
+        private readonly Action<string, Exception> _failed;
         private readonly Thread _acceptor;
-        private readonly BlockingCollection<Message> _outgoing = new BlockingCollection<Message>();
+        private readonly BlockingCollection<Outgoing> _outgoing = new BlockingCollection<Outgoing>();
         private readonly Thread _writer;
         private readonly object _clientLock = new object();
 
         private TcpClient? _client;
+
+        // Which connection a queued message was meant for: one queued for a client
+        // that has gone is not handed to the next one.
+        private volatile int _connection;
         private volatile bool _stopping;
 
-        public ClientListener(int port, MovementPreparer preparer, Action<Inbound> deliver, Action<string> log)
+        public ClientListener(int port, MovementPreparer preparer, Action<Inbound> deliver, Action<string> log,
+            Action<string, Exception> failed)
         {
             _preparer = preparer ?? throw new ArgumentNullException(nameof(preparer));
             _deliver = deliver ?? throw new ArgumentNullException(nameof(deliver));
             _log = log ?? (_ => { });
+            _failed = failed ?? throw new ArgumentNullException(nameof(failed));
 
             _listener = new TcpListener(IPAddress.Loopback, port);
             _listener.Start();
@@ -76,53 +89,67 @@ namespace Simph.Motion
 
         public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
-        /// <summary>Queues a message for the client; dropped when none is connected.</summary>
+        /// <summary>Queues a message for the client connected now; dropped when none is, or after Dispose.</summary>
         public void Send(Message message)
         {
-            if (!_outgoing.IsAddingCompleted)
-                _outgoing.Add(message);
+            try
+            {
+                _outgoing.Add(new Outgoing(_connection, message));
+            }
+            catch (InvalidOperationException)
+            {
+                // Disposed: the daemon is shutting down.
+            }
         }
 
         private void Accept()
         {
-            while (!_stopping)
+            try
             {
-                TcpClient incoming;
+                while (!_stopping)
+                {
+                    TcpClient incoming;
 
-                try
-                {
-                    incoming = _listener.AcceptTcpClient();
-                }
-                catch (SocketException)
-                {
-                    return;
-                }
-                catch (ObjectDisposedException)
-                {
-                    return;
-                }
-
-                incoming.NoDelay = true;
-
-                lock (_clientLock)
-                {
-                    if (_client != null)
+                    try
                     {
-                        TryWrite(incoming.GetStream(), new RefusedReply(MessageType.Heartbeat, 0,
-                            "another client is connected; the daemon takes one at a time"));
-                        incoming.Close();
-                        _log("refused a second client");
-                        continue;
+                        incoming = _listener.AcceptTcpClient();
+                    }
+                    catch (SocketException)
+                    {
+                        return;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return;
                     }
 
-                    _client = incoming;
+                    incoming.NoDelay = true;
+
+                    lock (_clientLock)
+                    {
+                        if (_client != null)
+                        {
+                            TryWrite(incoming.GetStream(), new RefusedReply(MessageType.Heartbeat, 0,
+                                "another client is connected; the daemon takes one at a time"));
+                            incoming.Close();
+                            _log("refused a second client");
+                            continue;
+                        }
+
+                        _client = incoming;
+                        _connection++;
+                    }
+
+                    _log($"client connected from {incoming.Client.RemoteEndPoint}");
+                    _deliver(Inbound.Connected());
+
+                    var reader = new Thread(() => Read(incoming)) { IsBackground = true, Name = "motion-read" };
+                    reader.Start();
                 }
-
-                _log($"client connected from {incoming.Client.RemoteEndPoint}");
-                _deliver(Inbound.Connected());
-
-                var reader = new Thread(() => Read(incoming)) { IsBackground = true, Name = "motion-read" };
-                reader.Start();
+            }
+            catch (Exception failed)
+            {
+                if (!_stopping) _failed("accepting clients", failed);
             }
         }
 
@@ -140,25 +167,9 @@ namespace Simph.Motion
                     if (message == null) break;
 
                     if (message is PrepareRequest prepare)
-                    {
-                        var movement = _preparer.Prepare(prepare, out string refusal);
-
-                        if (movement != null)
-                        {
-                            _deliver(Inbound.For(movement));
-                        }
-                        else
-                        {
-                            // Still news that the client is alive.
-                            _deliver(Inbound.For(new Heartbeat()));
-                            Send(new RefusedReply(MessageType.Prepare, prepare.MovementId, refusal));
-                            _log($"refused to prepare movement {prepare.MovementId}: {refusal}");
-                        }
-                    }
+                        Prepare(prepare);
                     else
-                    {
                         _deliver(Inbound.For(message));
-                    }
                 }
             }
             catch (FormatException garbled)
@@ -172,6 +183,18 @@ namespace Simph.Motion
             catch (ObjectDisposedException)
             {
             }
+            catch (Exception failed)
+            {
+                // A fault of this connection's handling, not of the platform: the
+                // connection ends, the loop counts the client lost, and the client
+                // may connect again.
+                reason = $"connection dropped after an unexpected error: {failed}";
+            }
+
+            // Disconnected goes to the loop before the slot is free, so it always
+            // comes before the next client's Connected.
+            _log(reason);
+            _deliver(Inbound.Disconnected());
 
             lock (_clientLock)
             {
@@ -179,20 +202,70 @@ namespace Simph.Motion
             }
 
             client.Close();
-            _log(reason);
-            _deliver(Inbound.Disconnected());
+        }
+
+        private void Prepare(PrepareRequest prepare)
+        {
+            PreparedMovement? movement;
+            string refusal;
+
+            try
+            {
+                movement = _preparer.Prepare(prepare, out refusal);
+            }
+            catch (Exception failed)
+            {
+                // The preparer catches what a bad plan throws; anything else is a
+                // fault in it. That movement is refused; the daemon carries on.
+                movement = null;
+                refusal = $"could not be prepared: {failed.GetType().Name}: {failed.Message}";
+                _log($"preparing movement {prepare.MovementId} failed: {failed}");
+            }
+
+            if (movement != null)
+            {
+                _deliver(Inbound.For(movement));
+                return;
+            }
+
+            // Still news that the client is alive.
+            _deliver(Inbound.For(new Heartbeat()));
+            Send(new RefusedReply(MessageType.Prepare, prepare.MovementId, refusal));
+            _log($"refused to prepare movement {prepare.MovementId}: {refusal}");
         }
 
         private void WriteOut()
         {
-            foreach (var message in _outgoing.GetConsumingEnumerable())
+            foreach (var item in _outgoing.GetConsumingEnumerable())
             {
                 TcpClient? client;
-                lock (_clientLock) client = _client;
+                lock (_clientLock) client = item.Connection == _connection ? _client : null;
 
-                if (client != null)
-                    TryWrite(client.GetStream(), message);
+                if (client == null) continue;
+
+                try
+                {
+                    TryWrite(client.GetStream(), item.Message);
+                }
+                catch (Exception failed)
+                {
+                    // Not a broken connection (TryWrite takes those): a message that
+                    // cannot be written is a fault in the daemon.
+                    _failed("writing to the client", failed);
+                }
             }
+        }
+
+        private readonly struct Outgoing
+        {
+            public Outgoing(int connection, Message message)
+            {
+                Connection = connection;
+                Message = message;
+            }
+
+            public int Connection { get; }
+            public Message Message { get; }
         }
 
         private static void TryWrite(Stream stream, Message message)

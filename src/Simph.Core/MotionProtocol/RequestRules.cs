@@ -1,0 +1,61 @@
+using System.Collections.Generic;
+
+namespace Simph.Core.MotionProtocol
+{
+    /// <summary>
+    /// Which requests the motion daemon takes in each of its states: the one place
+    /// this is written down. The daemon refuses by it before it looks at anything
+    /// else, and the control panel greys out its buttons by it.
+    ///
+    /// A request this table takes can still be refused for a reason of its own:
+    /// Start for a movement that is not prepared or a T0 too close, Engage when the
+    /// MBC's last word is not a fresh READY, Park when there is nothing up to park.
+    /// Heartbeats are always taken.
+    /// </summary>
+    public static class RequestRules
+    {
+        private static readonly Dictionary<ServiceState, MessageType[]> Taken = new Dictionary<ServiceState, MessageType[]>
+        {
+            // The MBC is silent: nothing that starts motion. Stop and Park only make
+            // things calmer, and a park asked for now is carried out when it answers.
+            [ServiceState.NoMachine] = new[] { MessageType.Stop, MessageType.Park },
+
+            // Prepare too: the first movement can be checked while the platform rises.
+            [ServiceState.Ready] = new[] { MessageType.Engage, MessageType.Prepare },
+
+            // Stop while rising brings the platform down, as Park does.
+            [ServiceState.Engaging] = new[] { MessageType.Prepare, MessageType.Stop, MessageType.Park },
+
+            [ServiceState.Holding] = new[] { MessageType.Prepare, MessageType.Start, MessageType.Stop, MessageType.Park },
+
+            // Stop and Park let the movement under way finish; one whose T0 has not
+            // come is cancelled.
+            [ServiceState.Moving] = new[] { MessageType.Prepare, MessageType.Stop, MessageType.Park },
+
+            // A park is not stopped half way, and the MBC's own park after a fault
+            // is not interfered with.
+            [ServiceState.Parking] = new MessageType[0],
+            [ServiceState.Fault] = new MessageType[0]
+        };
+
+        public static bool Accepts(ServiceState state, MessageType request)
+        {
+            if (request == MessageType.Heartbeat) return true;
+            return Taken.TryGetValue(state, out var taken) && System.Array.IndexOf(taken, request) >= 0;
+        }
+
+        /// <summary>The words of the refusal for a request this state does not take.</summary>
+        public static string Refusal(ServiceState state, MessageType request)
+        {
+            if (state == ServiceState.Parking && request == MessageType.Park) return "already parking";
+
+            switch (state)
+            {
+                case ServiceState.NoMachine: return $"{request} is not taken while the MBC is silent";
+                case ServiceState.Parking: return $"{request} is not taken while parking";
+                case ServiceState.Fault: return $"{request} is not taken while the MBC is in a fault; wait for Ready";
+                default: return $"{request} is not taken while {state}";
+            }
+        }
+    }
+}

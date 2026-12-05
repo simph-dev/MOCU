@@ -9,130 +9,6 @@ using Simph.Moog.Protocol;
 
 namespace Simph.Motion
 {
-    /// <summary>What the MBC last said, as the loop sees it at one slot.</summary>
-    public readonly struct MachineReading
-    {
-        public MachineReading(MachineState? state, bool faultWordsClear, Pose6? reportedPose, TimeSpan replyAge)
-        {
-            State = state;
-            FaultWordsClear = faultWordsClear;
-            ReportedPose = reportedPose;
-            ReplyAge = replyAge;
-        }
-
-        /// <summary>Null before the first reply.</summary>
-        public MachineState? State { get; }
-
-        /// <summary>All three latched fault words are zero.</summary>
-        public bool FaultWordsClear { get; }
-
-        /// <summary>The pose in the reply, when the reply carried one.</summary>
-        public Pose6? ReportedPose { get; }
-
-        /// <summary>How long ago the reply arrived; <see cref="TimeSpan.MaxValue"/> if none has.</summary>
-        public TimeSpan ReplyAge { get; }
-
-        public static MachineReading None => new MachineReading(null, true, null, TimeSpan.MaxValue);
-    }
-
-
-    /// <summary>What to send in one slot.</summary>
-    public readonly struct SendStep
-    {
-        public SendStep(MotionCommand command, Pose6 pose)
-        {
-            Command = command;
-            Pose = pose;
-        }
-
-        public MotionCommand Command { get; }
-        public Pose6 Pose { get; }
-    }
-
-
-    /// <summary>A movement that has ended, for the check against the MBC's replies.</summary>
-    public sealed class FinishedMovement
-    {
-        public FinishedMovement(PreparedMovement movement, Timestamp t0, Timestamp ended, bool began, bool completed)
-        {
-            Movement = movement;
-            T0 = t0;
-            Ended = ended;
-            Began = began;
-            Completed = completed;
-        }
-
-        public PreparedMovement Movement { get; }
-        public Timestamp T0 { get; }
-        public Timestamp Ended { get; }
-
-        /// <summary>False when it was cancelled before T0: nothing of it was sent.</summary>
-        public bool Began { get; }
-
-        /// <summary>The whole table was sent.</summary>
-        public bool Completed { get; }
-    }
-
-
-    /// <summary>The times the service works to. The defaults are the lab's.</summary>
-    public sealed class ServiceTimings
-    {
-        public ServiceTimings(
-            TimeSpan? heartbeatTimeout = null, TimeSpan? lostClientHold = null,
-            TimeSpan? engageLimit = null, TimeSpan? parkLimit = null,
-            TimeSpan? minimumStartLead = null, TimeSpan? maximumStartLead = null,
-            TimeSpan? staleReply = null, TimeSpan? noMachineAfter = null,
-            TimeSpan? returnPrepareLimit = null)
-        {
-            ReturnPrepareLimit = returnPrepareLimit ?? TimeSpan.FromSeconds(1);
-            HeartbeatTimeout = heartbeatTimeout ?? TimeSpan.FromMilliseconds(500);
-            LostClientHold = lostClientHold ?? TimeSpan.FromSeconds(10);
-            EngageLimit = engageLimit ?? TimeSpan.FromSeconds(30);
-            ParkLimit = parkLimit ?? TimeSpan.FromSeconds(60);
-            MinimumStartLead = minimumStartLead ?? TimeSpan.FromMilliseconds(20);
-            MaximumStartLead = maximumStartLead ?? TimeSpan.FromSeconds(10);
-            StaleReply = staleReply ?? TimeSpan.FromMilliseconds(100);
-            NoMachineAfter = noMachineAfter ?? TimeSpan.FromSeconds(1);
-        }
-
-        /// <summary>Silence after which the client counts as lost (it sends every 100 ms).</summary>
-        public TimeSpan HeartbeatTimeout { get; }
-
-        /// <summary>
-        /// How long the platform holds for a lost client to come back before it
-        /// parks: long enough for Unity to restart a scene, short enough that a
-        /// person is not left up in the air (the developer, 2026-11-29).
-        /// </summary>
-        public TimeSpan LostClientHold { get; }
-
-        /// <summary>From Engage to ENGAGED; the machine takes 12.7 s.</summary>
-        public TimeSpan EngageLimit { get; }
-
-        /// <summary>From Disengage to READY. The MBC gives itself 40 s, so this must be longer.</summary>
-        public TimeSpan ParkLimit { get; }
-
-        /// <summary>
-        /// How far ahead T0 must be when Start arrives: time for the reply to
-        /// reach Unity before the movement begins.
-        /// </summary>
-        public TimeSpan MinimumStartLead { get; }
-
-        public TimeSpan MaximumStartLead { get; }
-
-        /// <summary>A reply older than this says nothing about the machine now.</summary>
-        public TimeSpan StaleReply { get; }
-
-        /// <summary>Silence from the MBC after which the service reports NoMachine.</summary>
-        public TimeSpan NoMachineAfter { get; }
-
-        /// <summary>
-        /// How long a park waits for its return to neutral to be prepared (tens of
-        /// milliseconds as a rule) before it leaves the return to the MBC.
-        /// </summary>
-        public TimeSpan ReturnPrepareLimit { get; }
-    }
-
-
     /// <summary>
     /// Decides, slot by slot, what the daemon sends to the MBC, and answers the
     /// client's requests. Everything here is a function of the requests, the
@@ -157,6 +33,11 @@ namespace Simph.Motion
     ///   movement here too.
     /// - State 0x8 ("Fault 1") while parking is the end of every park on this
     ///   machine, not a fault (45 of 45 runs).
+    /// - Which request each state takes is <see cref="RequestRules"/>; the request
+    ///   methods below only carry out what it lets through.
+    /// - Engage and Start need a reply from the MBC fresher than
+    ///   <see cref="ServiceTimings.StaleReply"/>: nothing that starts motion goes to
+    ///   a machine whose state is not known now.
     /// </summary>
     public sealed class MotionService
     {
@@ -190,9 +71,15 @@ namespace Simph.Motion
         private bool _parkAfterCurrent;
         private bool _returnRequested;
 
-        private bool _clientAlive;
-        private Timestamp _lastHeard;
-        private Timestamp? _clientLostAt;
+        private readonly ClientWatch _client;
+
+        // When the client was lost while the platform could be up: the hold before
+        // the park counts from here. Null when there is nothing to count.
+        private Timestamp? _parkCountdownFrom;
+
+        // Since when the platform has been down with no client, for the daemon's
+        // exit when nothing is left to do. Null while it is not.
+        private Timestamp? _idleSince;
 
         // What the last status said, to tell a change without building a string every slot.
         private ServiceState _lastState = (ServiceState)255;
@@ -211,11 +98,23 @@ namespace Simph.Motion
             _neutral = neutral;
             _frame = frame;
             _timings = timings ?? new ServiceTimings();
+            _client = new ClientWatch(_timings.HeartbeatTimeout);
             _pose = neutral;
         }
 
         /// <summary>The client's movement under way, 0 when none (and during the return to neutral); allocates nothing.</summary>
         public int CurrentMovementId => _stage == Stage.Returning ? 0 : _current?.Id ?? 0;
+
+        /// <summary>
+        /// Parked, or never seen up: nothing of the platform's is the daemon's to
+        /// bring down. The daemon may exit now. Decided on the daemon's own stage,
+        /// not on <see cref="ReportedState"/>, which says NoMachine whenever the MBC
+        /// is silent, up or not.
+        /// </summary>
+        public bool IsDown => _stage == Stage.Ready || _stage == Stage.Starting;
+
+        /// <summary>How long the platform has been down with no client, as of the last tick; zero while it is not.</summary>
+        public TimeSpan IdleFor => _idleSince == null ? TimeSpan.Zero : _now - _idleSince.Value;
 
         /// <summary>Goes up by one whenever what <see cref="Status"/> reports changes.</summary>
         public int StatusVersion { get; private set; }
@@ -271,7 +170,7 @@ namespace Simph.Motion
 
         public void ClientDisconnected(Timestamp now)
         {
-            if (_clientAlive)
+            if (_client.Closed())
                 LoseClient(now, "client disconnected");
         }
 
@@ -281,16 +180,18 @@ namespace Simph.Motion
             _now = now;
             Heard(now, "client back");
 
+            if (request is Heartbeat) return;
+            if (Refused(request.Type, MovementIdOf(request))) return;
+
             switch (request)
             {
-                case Heartbeat _: break;
                 case EngageRequest _: Engage(); break;
                 case ParkRequest _: Park(fromClient: true, "park requested"); break;
                 case StopRequest _: Stop(); break;
                 case StartRequest start: Start(start.MovementId, start.T0); break;
 
                 default:
-                    _replies.Add(new RefusedReply(request.Type, 0, $"{request.Type} is not a request the daemon takes here."));
+                    _replies.Add(new RefusedReply(request.Type, 0, $"{request.Type} is not a request the daemon takes."));
                     break;
             }
         }
@@ -301,16 +202,31 @@ namespace Simph.Motion
             _now = now;
             Heard(now, "client back");
 
-            if (_stage == Stage.Starting || _stage == Stage.Returning || _stage == Stage.Disengaging ||
-                _stage == Stage.Fault || _clientLostAt != null)
+            if (Refused(MessageType.Prepare, movement.Id)) return;
+
+            if (_parkAfterCurrent)
             {
-                _replies.Add(new RefusedReply(MessageType.Prepare, movement.Id, $"cannot prepare while {ReportedState}"));
+                // It would be dropped by the park without a word.
+                _replies.Add(new RefusedReply(MessageType.Prepare, movement.Id,
+                    $"the platform parks once movement {_current!.Id} is done"));
                 return;
             }
 
             _prepared = movement;
             _replies.Add(new PreparedReply(movement.Id));
         }
+
+        /// <summary>Refuses, with the table's reason, a request the current state does not take.</summary>
+        private bool Refused(MessageType request, int movementId)
+        {
+            var state = ReportedState;
+            if (RequestRules.Accepts(state, request)) return false;
+
+            _replies.Add(new RefusedReply(request, movementId, RequestRules.Refusal(state, request)));
+            return true;
+        }
+
+        private static int MovementIdOf(Message request) => request is StartRequest start ? start.MovementId : 0;
 
 
         // --------------------------------------------------------------- the host
@@ -497,6 +413,11 @@ namespace Simph.Motion
             if (_stage == Stage.Disengaging && IsEngaged(state))
                 command = MotionCommand.Disengage;
 
+            if (IsDown && !_client.Present)
+                _idleSince ??= slot;
+            else
+                _idleSince = null;
+
             UpdateStatusVersion();
             return new SendStep(command, _pose);
         }
@@ -543,9 +464,9 @@ namespace Simph.Motion
 
         private void Engage()
         {
-            if (_stage != Stage.Ready || _freshState != MachineState.Ready)
+            if (_freshState != MachineState.Ready)
             {
-                _replies.Add(new RefusedReply(MessageType.Engage, 0, $"Engage needs Ready; the service is {ReportedState}"));
+                _replies.Add(new RefusedReply(MessageType.Engage, 0, "Engage needs a fresh READY from the MBC"));
                 return;
             }
 
@@ -583,13 +504,13 @@ namespace Simph.Motion
 
                 case Stage.Returning:
                 case Stage.Disengaging:
-                    if (fromClient)
-                        _replies.Add(new RefusedReply(MessageType.Park, 0, "already parking"));
+                    // The table refuses the client's Park here; the daemon's own is already under way.
                     return;
 
                 default:
+                    // Ready, Starting or Fault behind a silent MBC: nothing the daemon raised.
                     if (fromClient)
-                        _replies.Add(new RefusedReply(MessageType.Park, 0, $"nothing to park: the service is {ReportedState}"));
+                        _replies.Add(new RefusedReply(MessageType.Park, 0, "nothing to park"));
                     return;
             }
         }
@@ -616,11 +537,14 @@ namespace Simph.Motion
                         CancelPending();
                         Enter(Stage.Holding, "stopped before T0");
                     }
-                    else
+                    else if (!_parkAfterCurrent)
                     {
                         _detail = $"stopping: movement {_current!.Id} finishes first";
                     }
                     return;
+
+                // Other stages reach here only behind a silent MBC (the table takes
+                // Stop in NoMachine), and there is nothing of the client's to stop.
             }
         }
 
@@ -630,8 +554,10 @@ namespace Simph.Motion
             var onGrid = OnGrid(t0);
             var lead = onGrid - _now;
 
-            if (_stage != Stage.Holding)
-                refusal = $"Start needs Holding; the service is {ReportedState}";
+            // The table has let Start through only in Holding, but the MBC may have
+            // fallen quiet for less than NoMachineAfter.
+            if (_freshState == null)
+                refusal = $"the MBC's last reply is {_machine.ReplyAge.TotalMilliseconds:F0} ms old";
             else if (_prepared == null || _prepared.Id != movementId)
                 refusal = $"movement {movementId} is not prepared";
             else if (!Same(_prepared.Plan.From, _pose))
@@ -661,33 +587,29 @@ namespace Simph.Motion
 
         private void Heard(Timestamp now, string what)
         {
-            _lastHeard = now;
+            if (!_client.Heard(now)) return;
 
-            if (_clientAlive) return;
-            _clientAlive = true;
-
-            if (_clientLostAt != null)
+            if (_parkCountdownFrom != null)
             {
-                _clientLostAt = null;
+                _parkCountdownFrom = null;
                 _detail = what;
             }
         }
 
         private void WatchClient(Timestamp now)
         {
-            if (_clientAlive && now - _lastHeard > _timings.HeartbeatTimeout)
+            if (_client.WentSilent(now))
                 LoseClient(now, "client silent");
 
-            if (_clientLostAt != null && now - _clientLostAt.Value >= _timings.LostClientHold)
+            if (_parkCountdownFrom != null && now - _parkCountdownFrom.Value >= _timings.LostClientHold)
             {
-                _clientLostAt = null;
+                _parkCountdownFrom = null;
                 Park(fromClient: false, $"client lost for {_timings.LostClientHold.TotalSeconds:F0} s");
             }
         }
 
         private void LoseClient(Timestamp now, string what)
         {
-            _clientAlive = false;
             _prepared = null;
 
             if (_stage == Stage.Moving && now < _currentT0)
@@ -698,7 +620,7 @@ namespace Simph.Motion
 
             if (_stage == Stage.Engaging || _stage == Stage.Holding || _stage == Stage.Moving)
             {
-                _clientLostAt = now;
+                _parkCountdownFrom = now;
                 _detail = $"{what}; parking in {_timings.LostClientHold.TotalSeconds:F0} s unless it comes back";
             }
         }
@@ -716,7 +638,7 @@ namespace Simph.Motion
             }
 
             _prepared = null;
-            _clientLostAt = null;
+            _parkCountdownFrom = null;
             _returnRequested = true;
             Enter(Stage.Returning, $"{reason}; returning to neutral first");
         }
@@ -724,7 +646,7 @@ namespace Simph.Motion
         private void BeginDisengage(string reason)
         {
             _prepared = null;
-            _clientLostAt = null;
+            _parkCountdownFrom = null;
             _returnRequested = false;
             Enter(Stage.Disengaging, reason);
         }

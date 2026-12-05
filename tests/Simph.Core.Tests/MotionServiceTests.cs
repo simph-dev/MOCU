@@ -657,4 +657,170 @@ public class MotionServiceTests
         Assert.All(rig.Sent.Skip(1), s => Assert.True(Math.Abs(s.step.Pose.Surge - elsewhere.Surge) < 1e-3));
         rig.RunUntil(ServiceState.Ready, TimeSpan.FromSeconds(10));
     }
+
+    /// <summary>
+    /// Finding 4 of the review of 2026-12-01: Start went through with the MBC's
+    /// replies stopped, as long as the silence was under the second after which
+    /// the service says NoMachine.
+    /// </summary>
+    [Fact]
+    public void Start_is_refused_while_the_MBC_has_been_quiet_for_part_of_a_second()
+    {
+        var rig = new Rig();
+        rig.Engage();
+        rig.Prepare(1);
+
+        rig.MbcAnswers = false;
+        rig.Run(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(ServiceState.Holding, rig.Service.ReportedState);
+
+        rig.Request(new StartRequest(1, rig.Now + TimeSpan.FromMilliseconds(100)));
+
+        var refused = rig.Last<RefusedReply>();
+        Assert.Equal(MessageType.Start, refused.Request);
+        Assert.Contains("ms old", refused.Reason);
+        rig.Run(TimeSpan.FromMilliseconds(200));
+        Assert.Empty(rig.Finished);
+    }
+
+
+    // ------------------------------------------------------- the request table
+
+    private static Rig InState(ServiceState state)
+    {
+        var rig = new Rig();
+
+        switch (state)
+        {
+            case ServiceState.Ready:
+                break;
+
+            case ServiceState.Engaging:
+                rig.Request(new EngageRequest());
+                rig.Run(TimeSpan.FromSeconds(1));
+                break;
+
+            case ServiceState.Holding:
+                rig.Engage();
+                break;
+
+            case ServiceState.Moving:
+                rig.Engage();
+                rig.Prepare(1);
+                rig.Start(1, TimeSpan.FromMilliseconds(50));
+                rig.Run(TimeSpan.FromMilliseconds(100));
+                break;
+
+            case ServiceState.Parking:
+                rig.Engage();
+                rig.Prepare(1);
+                rig.Start(1, TimeSpan.FromMilliseconds(50));
+                rig.RunUntil(ServiceState.Holding, TimeSpan.FromSeconds(3));
+                rig.Request(new ParkRequest());
+                rig.Step();
+                break;
+
+            case ServiceState.Fault:
+                rig.Engage();
+                rig.Mbc.InjectFault(MachineState.Fault2, rig.Now);
+                rig.RunUntil(ServiceState.Fault, TimeSpan.FromMilliseconds(10));
+                break;
+
+            case ServiceState.NoMachine:
+                rig.Engage();
+                rig.MbcAnswers = false;
+                rig.Run(TimeSpan.FromSeconds(1.5));
+                break;
+        }
+
+        Assert.Equal(state, rig.Service.ReportedState);
+        rig.Replies.Clear();
+        return rig;
+    }
+
+    public static IEnumerable<object[]> EveryStateAndRequest()
+    {
+        var requests = new[] { MessageType.Engage, MessageType.Prepare, MessageType.Start, MessageType.Stop, MessageType.Park };
+
+        foreach (ServiceState state in Enum.GetValues(typeof(ServiceState)))
+        foreach (var request in requests)
+            yield return new object[] { state, request };
+    }
+
+    /// <summary>The service refuses exactly what <see cref="RequestRules"/> refuses, in its words.</summary>
+    [Theory]
+    [MemberData(nameof(EveryStateAndRequest))]
+    public void Each_state_refuses_what_the_request_table_refuses(ServiceState state, MessageType request)
+    {
+        var rig = InState(state);
+        const int id = 9;
+
+        switch (request)
+        {
+            case MessageType.Engage: rig.Request(new EngageRequest()); break;
+            case MessageType.Stop: rig.Request(new StopRequest()); break;
+            case MessageType.Park: rig.Request(new ParkRequest()); break;
+            case MessageType.Start: rig.Request(new StartRequest(id, rig.Now + TimeSpan.FromMilliseconds(100))); break;
+
+            case MessageType.Prepare:
+                var movement = rig.Preparer.Prepare(PrepareRequest.For(id, LabSetup.Intended()), out string reason);
+                Assert.True(movement != null, reason);
+                rig.Offer(movement!);
+                break;
+        }
+
+        string tableSays = RequestRules.Refusal(state, request);
+        bool refusedByTable = rig.Replies.OfType<RefusedReply>().Any(r => r.Request == request && r.Reason == tableSays);
+
+        Assert.Equal(!RequestRules.Accepts(state, request), refusedByTable);
+    }
+
+    [Fact]
+    public void A_movement_prepared_while_a_park_waits_for_the_one_under_way_is_refused()
+    {
+        var rig = new Rig();
+        rig.Engage();
+        rig.Prepare(1);
+        rig.Start(1, TimeSpan.FromMilliseconds(50));
+        rig.Run(TimeSpan.FromMilliseconds(100));
+        rig.Request(new ParkRequest());
+
+        var second = rig.Preparer.Prepare(PrepareRequest.For(2, LabSetup.Intended()), out _);
+        rig.Offer(second!);
+
+        var refused = rig.Last<RefusedReply>();
+        Assert.Equal(MessageType.Prepare, refused.Request);
+        Assert.Equal(2, refused.MovementId);
+        Assert.Contains("parks once movement 1 is done", refused.Reason);
+    }
+
+
+    // -------------------------------------------------------------- idleness
+
+    /// <summary>The daemon exits once the platform has been down with no client for a while.</summary>
+    [Fact]
+    public void The_service_counts_time_idle_only_while_down_with_no_client()
+    {
+        var rig = new Rig();
+        rig.Run(TimeSpan.FromSeconds(1));
+        Assert.Equal(TimeSpan.Zero, rig.Service.IdleFor);
+
+        // Up with no client is not idle: the platform is the daemon's to bring down.
+        rig.Engage();
+        rig.ClientSendsHeartbeats = false;
+        rig.Service.ClientDisconnected(rig.Now);
+        rig.Run(TimeSpan.FromSeconds(2));
+        Assert.Equal(TimeSpan.Zero, rig.Service.IdleFor);
+        Assert.False(rig.Service.IsDown);
+
+        // The hold of 10 s runs out, the platform parks, and only then idleness counts.
+        rig.RunUntil(ServiceState.Ready, TimeSpan.FromSeconds(30));
+        Assert.True(rig.Service.IsDown);
+        rig.Run(TimeSpan.FromSeconds(3));
+        Assert.InRange(rig.Service.IdleFor.TotalSeconds, 2.99, 3.01);
+
+        rig.Service.ClientConnected(rig.Now);
+        rig.Step();
+        Assert.Equal(TimeSpan.Zero, rig.Service.IdleFor);
+    }
 }

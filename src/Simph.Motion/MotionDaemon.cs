@@ -99,12 +99,13 @@ namespace Simph.Motion
             _events = new EventLog(options.LogFolder, options.EchoEvents);
             _service = new MotionService(options.Setup.Neutral, TimeSpan.FromMilliseconds(1), options.Timings);
             _link = new MachineLink(options.Host, options.Mbc, _clock);
-            _telemetry = new TelemetryRecorder(_link, options.LogFolder, _clock);
+            _telemetry = new TelemetryRecorder(_link, options.LogFolder, _clock, _clock.Now);
 
             var preparer = new MovementPreparer(options.Setup.Model, options.Setup.Envelope);
             _return = new ReturnToNeutral(options.Setup.Neutral, preparer, options.ReturnLimits);
             _ring = new TelemetryRingWriter(options.TelemetryRingName, _clock.Now.Nanoseconds);
-            _clients = new ClientListener(options.ClientPort, preparer, _inbox.Enqueue, what => _events.Write(_clock.Now, what));
+            _clients = new ClientListener(options.ClientPort, preparer, _inbox.Enqueue, what => _events.Write(_clock.Now, what),
+                (what, failure) => RequestShutdown($"a failure in {what}: {failure}"));
 
             _loop = new PacedLoop(TimeSpan.FromMilliseconds(1), _clock);
             _loopThread = new Thread(Run) { Name = "motion-loop", Priority = ThreadPriority.Highest };
@@ -169,8 +170,6 @@ namespace Simph.Motion
                     _link.Send(slot, at, step.Command, _options.StatusResponseWord, step.Pose);
 
                     var state = _service.ReportedState;
-                    if (state != ServiceState.Ready && state != ServiceState.NoMachine)
-                        _telemetry.Powered(at);
 
                     _ring.Write(Record(at, step.Pose, state, latest));
 
