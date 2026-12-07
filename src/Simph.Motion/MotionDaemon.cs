@@ -148,7 +148,8 @@ namespace Simph.Motion
         private volatile bool _shutdownRequested;
         private volatile bool _finishedRunning;
         private volatile bool _disposed;
-        private int _disposeCalls;
+        private readonly object _disposeLock = new object();
+        private bool _disposeDone;
         private volatile string? _failure;
 
         public MotionDaemon(DaemonOptions options)
@@ -238,6 +239,9 @@ namespace Simph.Motion
         }
 
         public void WaitUntilStopped() => _loopThread.Join();
+
+        /// <returns>False if the loop still runs after <paramref name="limit"/>.</returns>
+        public bool WaitUntilStopped(TimeSpan limit) => _loopThread.Join(limit);
 
 
         // ------------------------------------------------------------ the loop
@@ -635,23 +639,32 @@ namespace Simph.Motion
             }
         }
 
+        /// <summary>
+        /// Ends the stream if it still runs and closes the ports and logs. A second
+        /// caller waits until the first is done: the console-close handler and Main
+        /// both dispose, and the process ends as soon as either returns.
+        /// </summary>
         public void Dispose()
         {
-            if (Interlocked.Increment(ref _disposeCalls) > 1) return;
+            lock (_disposeLock)
+            {
+                if (_disposeDone) return;
+                _disposeDone = true;
 
-            if (!_finishedRunning) DropStream();
-            _loopThread.Join(TimeSpan.FromSeconds(5));
+                if (!_finishedRunning) DropStream();
+                _loopThread.Join(TimeSpan.FromSeconds(5));
 
-            // The checker stops waiting once this is set; joined before anything it uses closes.
-            _disposed = true;
-            _toCheck.CompleteAdding();
-            _checker.Join(TimeSpan.FromSeconds(2));
+                // The checker stops waiting once this is set; joined before anything it uses closes.
+                _disposed = true;
+                _toCheck.CompleteAdding();
+                _checker.Join(TimeSpan.FromSeconds(2));
 
-            _clients.Dispose();
-            _telemetry.Dispose();
-            _link.Dispose();
-            _events.Dispose();
-            _dropStream.Dispose();
+                _clients.Dispose();
+                _telemetry.Dispose();
+                _link.Dispose();
+                _events.Dispose();
+                _dropStream.Dispose();
+            }
         }
     }
 }

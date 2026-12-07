@@ -24,10 +24,16 @@ runs, 4 the daemon failed (`events.log` says where), 5 the MBC's or the client p
 taken (by v1's MoogControl, for one).
 
 Unity starts it through `DaemonLauncher` (`src/Simph.MotionLink`): outside Unity's
-Windows job, so that it outlives the Editor, and without a window. A window could be
-closed, and closing one ends the daemon at once without parking: 23 ms in a classic
-console window, 56 ms in Windows Terminal, nothing in `events.log`, the simulated
-platform left up (2026-12-01). `AppRoot` starts it through `DaemonConnection` when a
+Windows job, so that it outlives the Editor, and without a window. A window can be
+closed, and Windows gives a process 5 s after that, as at logoff and shutdown. Closing
+one used to end the daemon at once: 23 ms in a classic console window, 56 ms in Windows
+Terminal, nothing in `events.log`, the simulated platform left up (2026-12-01). Now
+(`ConsoleClose`) the window closing, a logoff and a shutdown ask for the same park as
+the first Ctrl+C and wait up to 4 s for it; then the stream drops and the MBC parks by
+itself after its timeout. With the simulated MBC (2026-12-08): parked, the daemon was
+gone 40 ms after the window closed, its exit logged; engaged, the park began and the
+stream dropped at 4.0 s. How far a real park gets in 4 s is still to be measured on the
+platform with an empty chair. `AppRoot` starts it through `DaemonConnection` when a
 scene with it plays, and the menu `Simph > Motion daemon` starts it by hand. In the
 Editor both start the Debug build in `build/` (the path Windows Firewall already admits)
 with its logs in the repository's `motion-logs/`.

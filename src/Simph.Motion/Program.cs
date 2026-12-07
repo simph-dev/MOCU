@@ -60,7 +60,9 @@ sent.csv.gz and received.csv.gz. Ctrl+C parks the platform if it is up (back to
 neutral first) and exits once it is down; a second Ctrl+C drops the stream, and
 the MBC parks by itself after its timeout. Unity starts the daemon without a
 window and stops it the same way as the first Ctrl+C, from its menu and when it
-quits. Closing a window the daemon runs in ends it at once, without parking.
+quits. Closing the window, logging off or shutting Windows down asks for the same
+park, for up to 4 of the 5 s Windows allows; then the stream drops, as after a
+second Ctrl+C.
 
 One daemon runs per machine: a second one exits at once with code 3 and touches
 nothing. Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon runs,
@@ -201,6 +203,12 @@ MoogControl.exe uses the same MBC port).";
                 if (Interlocked.Increment(ref interrupts) == 1) daemon.RequestShutdown("Ctrl+C");
                 else daemon.DropStream();
             };
+
+            // Closing the window, logging off and shutting down: the same request, within
+            // the seconds Windows gives (Fable's S8).
+            if (!ConsoleClose.Install(daemon))
+                Console.Error.WriteLine("Closing this window will end the daemon at once, without parking: " +
+                                        "Windows did not take the handler.");
 
             // Unity asks through the instance's event (DaemonInstance.RequestShutdown): it
             // starts the daemon without a window, and the one client place may be taken.
