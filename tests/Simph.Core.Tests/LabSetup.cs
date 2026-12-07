@@ -68,7 +68,7 @@ public static class LabSetup
     /// The lab's safety limits: positions and speeds from the data sheet,
     /// accelerations at ACC_LIM, heave +/-0.178 m about neutral, and each leg
     /// within the MBC's command stroke (0.02032-0.32004 m) beyond the retracted
-    /// length of calibration 2026-11-25-legs (0.71863 m).
+    /// length of calibration 2026-11-25-legs (0.71863 m); movements of 15 s at most.
     /// </summary>
     public static readonly MotionEnvelope Envelope = new MotionEnvelope(
         roll:  new AxisLimits(-21 * Deg, 21 * Deg, 30 * Deg, 1.75),
@@ -77,7 +77,8 @@ public static class LabSetup
         surge: new AxisLimits(-0.241, 0.259, 0.5, 2.0),
         sway:  new AxisLimits(-0.259, 0.259, 0.5, 2.0),
         heave: new AxisLimits(-0.398, -0.042, 0.3, 2.0),
-        legs: new LegLimits(Geometry, 0.71863 + 0.02032, 0.71863 + 0.32004));
+        legs: new LegLimits(Geometry, 0.71863 + 0.02032, 0.71863 + 0.32004),
+        maxDuration: TimeSpan.FromSeconds(15));
 
 
     public static GaussianCdfProfile Profile() => new GaussianCdfProfile(Sigmas);

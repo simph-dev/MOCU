@@ -32,6 +32,13 @@ namespace Simph.Moog
         /// <summary>When the setup does not say: the developer's choice of 2026-12-05.</summary>
         public const double DefaultStopLogsBelowFreeGigabytes = 5.0;
 
+        /// <summary>
+        /// One command to the MBC per millisecond, its 1 kHz. The one place this is
+        /// written for the daemon: the model, the command tables, the service's
+        /// indexing of them and the loop all take it from <see cref="PlatformModel.Frame"/>.
+        /// </summary>
+        public static readonly TimeSpan Frame = TimeSpan.FromMilliseconds(1);
+
         private RigSetup(string name, IPEndPoint host, IPEndPoint mbc, Pose6 neutral,
             PlatformModel model, MotionEnvelope envelope, IReadOnlyList<CalibrationFile> calibrations,
             double stopLogsBelowFreeGigabytes)
@@ -142,7 +149,7 @@ namespace Simph.Moog
             }
 
             var model = new PlatformModel(filterAcceleration, TimeSpan.FromMilliseconds(driveLagMilliseconds),
-                driveDirectShare, geometry, TimeSpan.FromMilliseconds(1));
+                driveDirectShare, geometry, Frame);
 
             // Optional, like the section it is in.
             double stopLogsBelow = DefaultStopLogsBelowFreeGigabytes;
@@ -156,13 +163,14 @@ namespace Simph.Moog
                 ReadPose(Field(root, "neutral")),
                 model,
                 new MotionEnvelope(
-                    roll: Rotation(Field(limits, "roll")),
-                    pitch: Rotation(Field(limits, "pitch")),
-                    yaw: Rotation(Field(limits, "yaw")),
-                    surge: Translation(Field(limits, "surge")),
-                    sway: Translation(Field(limits, "sway")),
-                    heave: Translation(Field(limits, "heave")),
-                    legs: legs),
+                    roll: Rotation(limits, "roll"),
+                    pitch: Rotation(limits, "pitch"),
+                    yaw: Rotation(limits, "yaw"),
+                    surge: Translation(limits, "surge"),
+                    sway: Translation(limits, "sway"),
+                    heave: Translation(limits, "heave"),
+                    legs: legs,
+                    maxDuration: MaxMovement(limits)),
                 used,
                 stopLogsBelow);
         }
@@ -261,13 +269,44 @@ namespace Simph.Moog
             surge: Number(p, "surge"), sway: Number(p, "sway"), heave: Number(p, "heave"));
 
         /// <summary>A null bound means not established, and is left unchecked.</summary>
-        private static AxisLimits Translation(JsonElement a) => new AxisLimits(
-            Bound(a, "min", double.NegativeInfinity), Bound(a, "max", double.PositiveInfinity),
-            Number(a, "speed"), Number(a, "acceleration"));
+        private static AxisLimits Translation(JsonElement limits, string axis)
+        {
+            var a = Field(limits, axis);
+            return Checked(axis, () => new AxisLimits(
+                Bound(a, "min", double.NegativeInfinity), Bound(a, "max", double.PositiveInfinity),
+                Number(a, "speed"), Number(a, "acceleration")));
+        }
 
-        private static AxisLimits Rotation(JsonElement a) => new AxisLimits(
-            Bound(a, "minDegrees", double.NegativeInfinity) * Degrees, Bound(a, "maxDegrees", double.PositiveInfinity) * Degrees,
-            Number(a, "speedDegrees") * Degrees, Number(a, "acceleration"));
+        private static AxisLimits Rotation(JsonElement limits, string axis)
+        {
+            var a = Field(limits, axis);
+            return Checked(axis, () => new AxisLimits(
+                Bound(a, "minDegrees", double.NegativeInfinity) * Degrees, Bound(a, "maxDegrees", double.PositiveInfinity) * Degrees,
+                Number(a, "speedDegrees") * Degrees, Number(a, "acceleration")));
+        }
+
+        /// <summary>A limit that makes no sense (a negative speed, min above max) refused with its axis named.</summary>
+        private static AxisLimits Checked(string axis, Func<AxisLimits> read)
+        {
+            try
+            {
+                return read();
+            }
+            catch (ArgumentOutOfRangeException wrong)
+            {
+                throw new FormatException($"\"safetyLimits.{axis}\": {wrong.Message}", wrong);
+            }
+        }
+
+        /// <summary>"maxMovementSeconds": required, since a movement with no ceiling cannot be stopped in time.</summary>
+        private static TimeSpan MaxMovement(JsonElement limits)
+        {
+            double seconds = Number(limits, "maxMovementSeconds");
+            if (!(seconds > 0))
+                throw new FormatException($"\"safetyLimits.maxMovementSeconds\" must be above zero, not {seconds}.");
+
+            return TimeSpan.FromTicks((long)Math.Round(seconds * TimeSpan.TicksPerSecond));
+        }
 
         private static JsonElement Field(JsonElement parent, string name) =>
             parent.TryGetProperty(name, out var value)

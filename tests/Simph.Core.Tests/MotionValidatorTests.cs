@@ -340,4 +340,55 @@ public class MotionValidatorTests
         Assert.False(result.Accepted);
         Assert.Single(result.Rejections);
     }
+
+
+    // ------------------------------------------------- the lab's own limits
+
+    /// <summary>
+    /// Fable's M2 (2026-12-07): "1000" typed for "1.0" was a movement of 16 minutes,
+    /// prepared at the cost of hundreds of megabytes and stopped by nothing but the
+    /// emergency stop. The longest is now the lab's 15 s, refused on its own and at once.
+    /// </summary>
+    [Fact]
+    public void A_movement_longer_than_the_lab_allows_is_refused_and_nothing_else_is_checked()
+    {
+        var hour = new MotionPlan(LabSetup.Neutral, LabSetup.Neutral + Pose6.Translation(0.13, 0, 0),
+            TimeSpan.FromSeconds(1000), Timestamp.Zero, LabSetup.Profile());
+
+        var started = DateTime.UtcNow;
+        var result = Validator().Validate(hour);
+
+        var issue = Assert.Single(result.Issues);
+        Assert.False(result.Accepted);
+        Assert.Equal("duration", issue.Check);
+        Assert.Contains("longer than the 15 s allowed", issue.Message);
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(1), "the plan was sampled before it was refused");
+
+        var fifteen = new MotionPlan(LabSetup.Neutral, LabSetup.Neutral + Pose6.Translation(0.13, 0, 0),
+            TimeSpan.FromSeconds(15), Timestamp.Zero, LabSetup.Profile());
+        Assert.True(Validator().Validate(fifteen).Accepted);
+    }
+
+    /// <summary>
+    /// Fable's S12: against a negative limit every value is within it, so a sign
+    /// typed by mistake into the rig setup switched the check off without a word.
+    /// </summary>
+    [Theory]
+    [InlineData(-0.5, 2.0, -0.2, 0.2)]
+    [InlineData(0.5, -2.0, -0.2, 0.2)]
+    [InlineData(0.0, 2.0, -0.2, 0.2)]
+    [InlineData(double.NaN, 2.0, -0.2, 0.2)]
+    [InlineData(0.5, 2.0, 0.2, -0.2)]
+    [InlineData(0.5, 2.0, 0.2, 0.2)]
+    public void Limits_that_make_no_sense_are_refused(double speed, double acceleration, double min, double max)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new AxisLimits(min, max, speed, acceleration));
+    }
+
+    [Fact]
+    public void A_bound_not_established_is_still_allowed()
+    {
+        var open = new AxisLimits(double.NegativeInfinity, double.PositiveInfinity, double.PositiveInfinity, 2.0);
+        Assert.False(open.PositionKnown);
+    }
 }

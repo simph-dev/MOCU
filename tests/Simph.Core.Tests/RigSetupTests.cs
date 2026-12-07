@@ -258,4 +258,29 @@ public class RigSetupTests
 
         Assert.Contains("safetyLimits.legs", error.Message);
     }
+
+
+    [Fact]
+    public void The_longest_movement_is_15_s()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(15), TheLabsSetup().Envelope.MaxDuration);
+    }
+
+    [Fact]
+    public void A_setup_without_the_longest_movement_is_refused()
+    {
+        var error = Assert.Throws<FormatException>(() => LoadEdited(setup: s => s.Replace("\"maxMovementSeconds\": 15,", "")));
+        Assert.Contains("maxMovementSeconds", error.Message);
+    }
+
+    /// <summary>Fable's S12: a sign slipped into a limit is refused, naming the axis.</summary>
+    [Fact]
+    public void A_negative_speed_limit_is_refused_with_its_axis()
+    {
+        var error = Assert.Throws<FormatException>(() =>
+            LoadEdited(setup: s => s.Replace("\"speed\": 0.3, \"acceleration\": 2.0", "\"speed\": -0.3, \"acceleration\": 2.0")));
+
+        Assert.Contains("safetyLimits.heave", error.Message);
+        Assert.Contains("speed", error.Message);
+    }
 }

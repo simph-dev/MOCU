@@ -15,8 +15,23 @@ namespace Simph.Core.Motion.Limits
         public double MaxSpeed { get; }
         public double MaxAcceleration { get; }
 
+        /// <exception cref="System.ArgumentOutOfRangeException">
+        /// A speed or acceleration that is not above zero, or a minimum not below the
+        /// maximum. A sign slipped into the hand-edited rig setup used to switch the
+        /// check off without a word: against a negative limit every value is within
+        /// it (Fable's S12, 2026-12-07).
+        /// </exception>
         public AxisLimits(double minPosition, double maxPosition, double maxSpeed, double maxAcceleration)
         {
+            // Written as !(x > 0) so that NaN is refused too.
+            if (!(maxSpeed > 0))
+                throw new System.ArgumentOutOfRangeException(nameof(maxSpeed), maxSpeed, "The speed limit must be above zero.");
+            if (!(maxAcceleration > 0))
+                throw new System.ArgumentOutOfRangeException(nameof(maxAcceleration), maxAcceleration, "The acceleration limit must be above zero.");
+            if (!(minPosition < maxPosition))
+                throw new System.ArgumentOutOfRangeException(nameof(maxPosition), maxPosition,
+                    $"The minimum position {minPosition} must be below the maximum.");
+
             MinPosition = minPosition;
             MaxPosition = maxPosition;
             MaxSpeed = maxSpeed;

@@ -37,6 +37,10 @@ namespace Simph.Core.Platform
         public HexapodGeometry(double baseRadialMetres, double baseTransverseMetres,
             double platformRadialMetres, double platformTransverseMetres, double settledJointSeparationMetres)
         {
+            BaseRadialMetres = baseRadialMetres;
+            BaseTransverseMetres = baseTransverseMetres;
+            PlatformRadialMetres = platformRadialMetres;
+            PlatformTransverseMetres = platformTransverseMetres;
             SettledJointSeparationMetres = settledJointSeparationMetres;
 
             // Base pairs at the back and at 60 degrees either side of the front
@@ -61,6 +65,12 @@ namespace Simph.Core.Platform
                 _platformY[i] = platformRadialMetres * Math.Sin(platformAngle) + platformSide * Math.Cos(platformAngle);
             }
         }
+
+        // As given, so that the geometry can be sent to another process and built again there.
+        public double BaseRadialMetres { get; }
+        public double BaseTransverseMetres { get; }
+        public double PlatformRadialMetres { get; }
+        public double PlatformTransverseMetres { get; }
 
         /// <summary>Vertical distance between the joint planes with the platform settled.</summary>
         public double SettledJointSeparationMetres { get; }

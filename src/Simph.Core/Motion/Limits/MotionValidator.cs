@@ -3,6 +3,7 @@ using System.Collections.Generic;
 
 using Simph.Core.Geometry;
 using Simph.Core.Motion.Compensation;
+using Simph.Core.Time;
 
 
 namespace Simph.Core.Motion.Limits
@@ -60,6 +61,18 @@ namespace Simph.Core.Motion.Limits
 
             var issues = new List<ValidationIssue>();
 
+            // First and alone: the checks below, and the table after them, cost time
+            // and memory in proportion to the duration (1000 typed for 1.0 is an hour).
+            if (IsTooLong(plan))
+            {
+                issues.Add(new ValidationIssue(IssueSeverity.Rejected, null, "duration",
+                    $"the movement lasts {plan.Duration.TotalSeconds:F3} s, longer than the " +
+                    $"{_envelope.MaxDuration.Value.TotalSeconds:F0} s allowed",
+                    plan.Duration.TotalSeconds, _envelope.MaxDuration.Value.TotalSeconds));
+
+                return new ValidationResult(issues);
+            }
+
             if (plan.From.HasNonFinite() || plan.To.HasNonFinite())
             {
                 issues.Add(new ValidationIssue(IssueSeverity.Rejected, null, "finite",
@@ -108,9 +121,9 @@ namespace Simph.Core.Motion.Limits
             var plan = motion.Plan;
             var issues = new List<ValidationIssue>(Validate(plan).Issues);
 
-            // A plan with NaN in it has already been refused, and every number
-            // derived from it would be NaN too.
-            if (plan.From.HasNonFinite() || plan.To.HasNonFinite())
+            // A plan with NaN in it, or too long, has already been refused, and the
+            // rest would be NaN or take as long as the plan.
+            if (plan.From.HasNonFinite() || plan.To.HasNonFinite() || IsTooLong(plan))
                 return new ValidationResult(issues);
 
             for (int k = 0; k < table.Count; k++)
@@ -146,6 +159,9 @@ namespace Simph.Core.Motion.Limits
             return new ValidationResult(issues);
         }
 
+
+        private bool IsTooLong(MotionPlan plan) =>
+            _envelope.MaxDuration != null && plan.Duration > _envelope.MaxDuration.Value;
 
         /// <summary>The plan every millisecond, its end included.</summary>
         private static IEnumerable<Pose6> Sampled(MotionPlan plan)
@@ -318,7 +334,7 @@ namespace Simph.Core.Motion.Limits
             double speed = Math.Abs(onsetSpeed);
             if (speed <= 0) return;
 
-            var catchUp = TimeSpan.FromSeconds(speed / limits.MaxAcceleration);
+            var catchUp = Durations.FromSeconds(speed / limits.MaxAcceleration);
 
             if (catchUp >= _onsetCatchUpBudget)
                 issues.Add(new ValidationIssue(IssueSeverity.Warning, axis, "onset",

@@ -9,9 +9,6 @@ namespace Simph.Core.Motion.Limits
 {
     public enum IssueSeverity
     {
-        /// <summary>Worth recording, nothing wrong.</summary>
-        Note,
-
         /// <summary>Allowed, but close enough to a limit that a small disturbance crosses it.</summary>
         Warning,
 

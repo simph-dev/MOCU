@@ -82,13 +82,6 @@ namespace Simph.Core.Motion
             (Profile.PeakAccelerationFactor / (Duration.TotalSeconds * Duration.TotalSeconds));
 
 
-        public MotionPlan WithT0(Timestamp t0) => new MotionPlan(From, To, Duration, t0, Profile);
-
-        public MotionPlan WithDuration(TimeSpan duration) => new MotionPlan(From, To, duration, T0, Profile);
-
-        public MotionPlan WithEndPoint(Pose6 to) => new MotionPlan(From, to, Duration, T0, Profile);
-
-
         /// <summary>Normalised time, unclamped; the profile clamps it.</summary>
         private double Tau(Timestamp now) => (now - T0).TotalSeconds / Duration.TotalSeconds;
 

@@ -12,6 +12,7 @@ using Simph.Moog.Simulation;
 namespace Simph.Core.Tests;
 
 /// <summary>The UDP link to the MBC on loopback, against the simulated MBC.</summary>
+[Collection(RealTimeTests.Name)]
 public class MachineLinkTests
 {
     private static int FreeUdpPort()

@@ -54,6 +54,9 @@ go to `Documentation/Internal (not tracked)/`.
   real check.
 - Never time anything with `Stopwatch` in Unity: its Mono counts from process start.
   Use `Simph.Core.Time.SystemClock`.
+- In code Unity compiles, make durations from seconds with
+  `Simph.Core.Time.Durations.FromSeconds`: `TimeSpan.FromSeconds` rounds to the
+  millisecond in Unity and not in .NET, so the same line gives two different movements.
 - `src/Directory.Build.props` sends bin/obj to `build/`. A built DLL under `src/` would
   be imported by Unity as a second copy of the assembly.
 - Do not edit `Packages/manifest.json` while the Unity Editor is open.

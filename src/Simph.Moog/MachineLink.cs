@@ -153,8 +153,6 @@ namespace Simph.Moog
         public ConcurrentQueue<SentRecord> Sent => _sent;
         public ConcurrentQueue<ReceivedRecord> Received => _received;
 
-        /// <summary>The last sequence count handed to the MBC.</summary>
-        public uint LastSequence => _sequence;
 
         /// <summary>
         /// The machine state from the most recent response, or null before the
@@ -303,6 +301,15 @@ namespace Simph.Moog
                 catch (ObjectDisposedException)
                 {
                     return;
+                }
+                catch (Exception failed)
+                {
+                    // Not the socket: a fault in reading a reply. Read through it as
+                    // through a socket error; an exception left to end this thread
+                    // would end the daemon, and its stream, with it.
+                    _receiveFailures++;
+                    _lastSocketError = $"receive: {failed.GetType().Name}: {failed.Message}";
+                    Thread.Sleep(1);
                 }
             }
         }

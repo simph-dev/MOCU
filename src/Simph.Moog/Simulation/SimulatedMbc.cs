@@ -21,7 +21,7 @@ namespace Simph.Moog.Simulation
             Park = park ?? TimeSpan.FromSeconds(5.4);
             ParkTail = parkTail ?? TimeSpan.FromSeconds(1.04);
             PlatformLag = platformLag ?? TimeSpan.FromMilliseconds(100);
-            SilenceTimeout = silenceTimeout ?? TimeSpan.FromSeconds(1);
+            SilenceTimeout = silenceTimeout ?? TimeSpan.FromMilliseconds(50);
         }
 
         /// <summary>In STANDBY before anything moves: the amplifiers are powered.</summary>
@@ -42,7 +42,12 @@ namespace Simph.Moog.Simulation
         /// </summary>
         public TimeSpan PlatformLag { get; }
 
-        /// <summary>Without commands this long while engaged, it parks by itself, as the MBC does.</summary>
+        /// <summary>
+        /// Without commands this long while engaged, it parks by itself, as the MBC
+        /// does. The default is the MBC's "Host communication Timeout" of 50 packets
+        /// in motionbase.xml, 50 ms at 1 kHz (read from the file, not measured). A
+        /// test whose stream may stall on a busy machine sets a longer one itself.
+        /// </summary>
         public TimeSpan SilenceTimeout { get; }
     }
 
@@ -53,6 +58,10 @@ namespace Simph.Moog.Simulation
     /// even mid-rise), a park ends with ~1 s of state 0x8, and a fault can be
     /// injected. The pose it reports is the settled position (all zero) when
     /// parked. Used by the tests of the daemon and, behind UDP, by the fake MBC.
+    ///
+    /// It also watches what the real MBC would only suffer: the largest step
+    /// between two commands and the longest gap between two packets while it is
+    /// engaged, so a test can say the stream had neither a jump nor a break.
     /// </summary>
     public sealed class SimulatedMbc
     {
@@ -71,6 +80,10 @@ namespace Simph.Moog.Simulation
         private Pose6 _parkFrom;
         private MachineState _fault;
 
+        // The previous packet while engaged, for the step and the gap; null when
+        // the packet before was not received while engaged.
+        private Pose6? _lastEngagedCommand;
+
         public SimulatedMbc(MbcTimings? timings = null)
         {
             _timings = timings ?? new MbcTimings();
@@ -78,6 +91,21 @@ namespace Simph.Moog.Simulation
 
         /// <summary>The pose it reports.</summary>
         public Pose6 Pose => _pose;
+
+        /// <summary>
+        /// The largest change of the commanded pose between two packets received
+        /// while engaged, per axis, as a magnitude.
+        /// </summary>
+        public Pose6 LargestStep { get; private set; }
+
+        /// <summary>The longest time between two packets received while engaged.</summary>
+        public TimeSpan LongestGap { get; private set; }
+
+        /// <summary>Stays in READY whatever it is sent, as an MBC that does not take Engage would.</summary>
+        public bool RefusesEngage { get; set; }
+
+        /// <summary>Ignores Disengage: an MBC that does not park and keeps the platform up.</summary>
+        public bool IgnoresDisengage { get; set; }
 
         /// <summary>Latched fault word 1; nonzero only in an injected fault.</summary>
         public uint FaultWord1 => _phase == Phase.Fault ? 0x1u : 0u;
@@ -102,15 +130,36 @@ namespace Simph.Moog.Simulation
         /// <summary>One command packet arriving at <paramref name="now"/>.</summary>
         public void Receive(MotionCommand command, Pose6 pose, Timestamp now)
         {
+            var sinceLast = now - _lastCommand;
             Advance(now);
+            Watch(pose, sinceLast);
             _lastCommand = now;
             _command = pose;
 
-            if (command == MotionCommand.Engage && _phase == Phase.Ready)
+            if (command == MotionCommand.Engage && _phase == Phase.Ready && !RefusesEngage)
                 Enter(Phase.PowerUp, now);
-            else if (command == MotionCommand.Disengage &&
+            else if (command == MotionCommand.Disengage && !IgnoresDisengage &&
                      (_phase == Phase.PowerUp || _phase == Phase.Rise || _phase == Phase.Engaged))
                 BeginPark(now);
+        }
+
+        /// <summary>
+        /// The step and the gap from the previous packet, if that one came while
+        /// engaged: a gap that has just made it park by itself counts too.
+        /// </summary>
+        private void Watch(Pose6 pose, TimeSpan sinceLast)
+        {
+            if (_lastEngagedCommand != null)
+            {
+                var step = LargestStep;
+                foreach (var axis in Axes.All)
+                    step = step.With(axis, Math.Max(step[axis], Math.Abs(pose[axis] - _lastEngagedCommand.Value[axis])));
+
+                LargestStep = step;
+                if (sinceLast > LongestGap) LongestGap = sinceLast;
+            }
+
+            _lastEngagedCommand = _phase == Phase.Engaged ? pose : (Pose6?)null;
         }
 
         /// <summary>The MBC faults: it stops following commands and parks by itself.</summary>
