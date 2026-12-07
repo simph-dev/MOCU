@@ -10,11 +10,14 @@ namespace Simph.Motion
             TimeSpan? engageLimit = null, TimeSpan? parkLimit = null,
             TimeSpan? minimumStartLead = null, TimeSpan? maximumStartLead = null,
             TimeSpan? staleReply = null, TimeSpan? noMachineAfter = null,
-            TimeSpan? returnPrepareLimit = null)
+            TimeSpan? returnPrepareLimit = null, TimeSpan? engageTakenLimit = null,
+            TimeSpan? brakeLead = null)
         {
             ReturnPrepareLimit = returnPrepareLimit ?? TimeSpan.FromSeconds(1);
+            BrakeLead = brakeLead ?? TimeSpan.FromMilliseconds(500);
             HeartbeatTimeout = heartbeatTimeout ?? TimeSpan.FromMilliseconds(500);
             LostClientHold = lostClientHold ?? TimeSpan.FromSeconds(10);
+            EngageTakenLimit = engageTakenLimit ?? TimeSpan.FromSeconds(1);
             EngageLimit = engageLimit ?? TimeSpan.FromSeconds(30);
             ParkLimit = parkLimit ?? TimeSpan.FromSeconds(60);
             MinimumStartLead = minimumStartLead ?? TimeSpan.FromMilliseconds(20);
@@ -33,10 +36,22 @@ namespace Simph.Motion
         /// </summary>
         public TimeSpan LostClientHold { get; }
 
+        /// <summary>
+        /// How long Engage is sent while the MBC stays READY. On the platform READY
+        /// turned to STANDBY 3-7 ms after the Engage request, in all 9 engages logged
+        /// (motion-logs of 2026-11-30 and 2026-12-06). An MBC that has not taken it in
+        /// a second will not; sending it on would raise the platform whenever the
+        /// cause cleared, perhaps minutes later (Fable's M1, 2026-12-07).
+        /// </summary>
+        public TimeSpan EngageTakenLimit { get; }
+
         /// <summary>From Engage to ENGAGED; the machine takes 12.7 s.</summary>
         public TimeSpan EngageLimit { get; }
 
-        /// <summary>From Disengage to READY. The MBC gives itself 40 s, so this must be longer.</summary>
+        /// <summary>
+        /// From Disengage to READY. The MBC gives itself 40 s, so this must be longer.
+        /// Past it the service reports NotParked and goes on sending Disengage.
+        /// </summary>
         public TimeSpan ParkLimit { get; }
 
         /// <summary>
@@ -58,5 +73,14 @@ namespace Simph.Motion
         /// milliseconds as a rule) before it leaves the return to the MBC.
         /// </summary>
         public TimeSpan ReturnPrepareLimit { get; }
+
+        /// <summary>
+        /// How far ahead of a Stop, a Park or a lost client the brake of the movement
+        /// under way begins: the time to prepare it off the loop. Compensating and
+        /// checking a 15 s movement took 211-249 ms, a 5 s one 93 ms (test build on
+        /// this machine, 2026-12-07); the brake is never longer than the movement it
+        /// stops. A brake not ready by then is dropped and the movement finishes.
+        /// </summary>
+        public TimeSpan BrakeLead { get; }
     }
 }

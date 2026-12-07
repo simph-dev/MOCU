@@ -7,7 +7,7 @@ using Simph.MotionLink;
 using UnityEditor;
 using UnityEngine;
 
-namespace Simph.Unity
+namespace Simph.App
 {
     /// <summary>
     /// Editor menu for the motion daemon, until the Unity side of Simph starts it by

@@ -19,11 +19,14 @@ namespace Simph.Motion
     /// The rules, each from a measurement or a decision:
     /// - Engage only from READY, carrying neutral, as the MBC requires.
     /// - Park while rising: Disengage at once (obeyed in STANDBY, 2026-11-29).
-    /// - Stop or Park during a movement: it finishes first, then the platform
-    ///   holds or parks; a movement is never cut, since that would be a jolt of
-    ///   its own (the developer's decision, 2026-11-26).
+    /// - Stop, Park or a lost client during a movement: it is braked to rest in
+    ///   1-3 s on its own line (<see cref="MovementBrake"/>), unless finishing ends
+    ///   sooner or no gentle brake fits; then it finishes. It is never cut, which
+    ///   would be a jolt of its own (the developer's decisions of 2026-11-26 and
+    ///   2026-12-07). After it the platform holds, or parks after Park. The host
+    ///   prepares the brake off the loop when <see cref="TakeBrakeRequest"/> asks.
     /// - A started movement whose T0 has not come is cancelled instead.
-    /// - Client lost: what is under way finishes, nothing new starts, and after
+    /// - Client lost: nothing new starts, and after
     ///   <see cref="ServiceTimings.LostClientHold"/> without it the platform parks.
     /// - A park from away from neutral first returns there with a movement of the
     ///   daemon's own (<see cref="ReturnToNeutral"/>), then disengages: the MBC's
@@ -43,9 +46,10 @@ namespace Simph.Motion
     {
         /// <summary>
         /// Returning is the first part of a park: the platform on its way back to
-        /// neutral, reported to the client as Parking.
+        /// neutral, reported to the client as Parking. NotParked is a park that has
+        /// gone on past <see cref="ServiceTimings.ParkLimit"/>.
         /// </summary>
-        private enum Stage { Starting, Ready, Engaging, Holding, Moving, Returning, Disengaging, Fault }
+        private enum Stage { Starting, Ready, Engaging, Holding, Moving, Returning, Disengaging, NotParked, Fault }
 
         /// <summary>A pose this close to another on every axis is the same pose (1 um, 1 urad).</summary>
         private const double SamePose = 1e-6;
@@ -66,10 +70,22 @@ namespace Simph.Motion
         private MachineReading _machine = MachineReading.None;
 
         private PreparedMovement? _prepared;
+
+        // A prepared movement dropped as the client's connection closed. A reply then
+        // would go to a connection that is gone; the next client hears of it instead.
+        private DroppedReply? _droppedWhileAway;
+
         private PreparedMovement? _current;
         private Timestamp _currentT0;
         private bool _parkAfterCurrent;
         private bool _returnRequested;
+
+        /// <summary>Where the brake of the client's movement under way stands.</summary>
+        private enum BrakeStage { None, Asked, Braking, Finishing }
+
+        private BrakeStage _brake;
+        private bool _brakeRequested;
+        private Timestamp _brakeAt;
 
         private readonly ClientWatch _client;
 
@@ -102,8 +118,6 @@ namespace Simph.Motion
             _pose = neutral;
         }
 
-        /// <summary>The client's movement under way, 0 when none (and during the return to neutral); allocates nothing.</summary>
-        public int CurrentMovementId => _stage == Stage.Returning ? 0 : _current?.Id ?? 0;
 
         /// <summary>
         /// Parked, or never seen up: nothing of the platform's is the daemon's to
@@ -142,6 +156,7 @@ namespace Simph.Motion
                     case Stage.Moving: return ServiceState.Moving;
                     case Stage.Returning: return ServiceState.Parking;
                     case Stage.Disengaging: return ServiceState.Parking;
+                    case Stage.NotParked: return ServiceState.NotParked;
                     case Stage.Fault: return ServiceState.Fault;
                     default: return ServiceState.NoMachine;
                 }
@@ -172,12 +187,28 @@ namespace Simph.Motion
 
         // ------------------------------------------------------------ the client
 
-        public void ClientConnected(Timestamp now) => Heard(now, "client connected");
+        public void ClientConnected(Timestamp now)
+        {
+            Heard(now, "client connected");
+
+            if (_droppedWhileAway != null)
+            {
+                _replies.Add(_droppedWhileAway);
+                _droppedWhileAway = null;
+            }
+        }
 
         public void ClientDisconnected(Timestamp now)
         {
-            if (_client.Closed())
-                LoseClient(now, "client disconnected");
+            if (!_client.Closed()) return;
+
+            if (_prepared != null)
+            {
+                _droppedWhileAway = new DroppedReply(_prepared.Id, "the client's connection closed");
+                _prepared = null;
+            }
+
+            LoseClient(now, "client disconnected");
         }
 
         /// <summary>A request from the client: Engage, Park, Stop, Start or Heartbeat.</summary>
@@ -218,8 +249,9 @@ namespace Simph.Motion
                 return;
             }
 
+            DropPrepared($"replaced by movement {movement.Id}");
             _prepared = movement;
-            _replies.Add(new PreparedReply(movement.Id));
+            _replies.Add(new PreparedReply(movement.Id, movement.Warnings));
         }
 
         /// <summary>Refuses, with the table's reason, a request the current state does not take.</summary>
@@ -242,6 +274,32 @@ namespace Simph.Motion
         {
             _now = now;
             Park(fromClient: false, reason);
+        }
+
+        /// <summary>
+        /// Disengage now, from wherever the platform is, with no return to neutral
+        /// and no brake: the host's <see cref="StepGuard"/> caught this service's
+        /// output jumping, so nothing more it would send is trusted. The MBC parks
+        /// the platform itself. A movement under way is reported cut short.
+        /// </summary>
+        public void RequestDisengage(string reason, Timestamp now)
+        {
+            _now = now;
+
+            switch (_stage)
+            {
+                case Stage.Engaging:
+                case Stage.Holding:
+                case Stage.Moving:
+                case Stage.Returning:
+                    if (_stage == Stage.Returning) _current = null;
+                    else EndCurrent(completed: false);
+
+                    BeginDisengage(reason);
+                    return;
+
+                // Already parking, parked, or the MBC's own park after a fault.
+            }
         }
 
         /// <summary>
@@ -282,6 +340,61 @@ namespace Simph.Motion
             if (_stage != Stage.Returning || _current != null) return;
 
             BeginDisengage($"no return to neutral ({reason}); the MBC parks from where the platform is");
+        }
+
+        /// <summary>
+        /// True once for each brake asked for, with the movement under way and the
+        /// brake point from its T0. The host prepares the brake off the loop and
+        /// hands it back through <see cref="OfferBrake"/> or <see cref="BrakeRefused"/>.
+        /// </summary>
+        public bool TakeBrakeRequest(out PreparedMovement? movement, out TimeSpan brakeAt)
+        {
+            movement = null;
+            brakeAt = TimeSpan.Zero;
+
+            if (!_brakeRequested) return false;
+            _brakeRequested = false;
+
+            if (_stage != Stage.Moving || _current == null || _brake != BrakeStage.Asked) return false;
+
+            movement = _current;
+            brakeAt = _brakeAt - _currentT0;
+            return true;
+        }
+
+        public void OfferBrake(PreparedMovement brake, Timestamp now)
+        {
+            _now = now;
+
+            // The movement ended, or was cut short, while its brake was prepared.
+            if (_brake != BrakeStage.Asked || _stage != Stage.Moving || !ReferenceEquals(brake.Stops, _current)) return;
+
+            // Frame k of the brake equals frame k of the movement only while the
+            // compensation has looked no further than the brake point, which it does
+            // two frames ahead (CompensatedMotion: the filter's lead differences the
+            // legs' lead, which differences the plan). From then on the two differ,
+            // so the brake is taken only if this slot is at least two frames before it.
+            if (now + _frame + _frame > _brakeAt)
+            {
+                _brake = BrakeStage.Finishing;
+                _detail = $"{_detail}; the brake was ready too late, so movement {_current!.Id} finishes";
+                return;
+            }
+
+            _current = brake;
+            _brake = BrakeStage.Braking;
+            _detail = $"{_detail}; braking movement {brake.Id} from {(_brakeAt - _currentT0).TotalSeconds:F3} s " +
+                      $"to rest at {brake.Plan.Duration.TotalSeconds:F3} s";
+        }
+
+        /// <param name="movement">The movement the brake was asked for, as <see cref="TakeBrakeRequest"/> gave it.</param>
+        public void BrakeRefused(PreparedMovement movement, string reason, Timestamp now)
+        {
+            _now = now;
+            if (_brake != BrakeStage.Asked || _stage != Stage.Moving || !ReferenceEquals(movement, _current)) return;
+
+            _brake = BrakeStage.Finishing;
+            _detail = $"{_detail}; movement {_current!.Id} finishes: {reason}";
         }
 
 
@@ -326,7 +439,20 @@ namespace Simph.Motion
                     break;
 
                 case Stage.Engaging:
-                    if (state == MachineState.Engaged)
+                    // The time limits come first: a check after the branches below
+                    // was never reached while the MBC answered READY, and Engage went
+                    // out without end (Fable's M1, 2026-12-07).
+                    if (state == MachineState.Ready && slot - _stageStarted > _timings.EngageTakenLimit)
+                    {
+                        // Nothing rose, so there is nothing to bring down.
+                        Enter(Stage.Ready, $"the MBC did not take Engage in {_timings.EngageTakenLimit.TotalSeconds:F0} s " +
+                                           "and stays READY; Engage is no longer sent. Check the MBC (emergency stop, inhibit)");
+                    }
+                    else if (slot - _stageStarted > _timings.EngageLimit)
+                    {
+                        BeginDisengage($"not engaged after {_timings.EngageLimit.TotalSeconds:F0} s");
+                    }
+                    else if (state == MachineState.Engaged)
                     {
                         _pose = _neutral;
                         Enter(Stage.Holding, "engaged at neutral");
@@ -344,10 +470,6 @@ namespace Simph.Motion
                     else if (state == MachineState.Parking)
                     {
                         Enter(Stage.Disengaging, "the MBC parked while engaging");
-                    }
-                    else if (slot - _stageStarted > _timings.EngageLimit)
-                    {
-                        BeginDisengage($"not engaged after {_timings.EngageLimit.TotalSeconds:F0} s");
                     }
                     break;
 
@@ -400,7 +522,18 @@ namespace Simph.Motion
                     }
                     else if (slot - _stageStarted > _timings.ParkLimit)
                     {
-                        Enter(Stage.Fault, $"not parked after {_timings.ParkLimit.TotalSeconds:F0} s");
+                        // Not the MBC's fault state: the platform may well be up, and
+                        // the park is not given up (decision 5 of 2026-12-07, Fable's S13).
+                        Enter(Stage.NotParked, $"the platform did not park in {_timings.ParkLimit.TotalSeconds:F0} s; " +
+                                               "check the MBC. Disengage goes on while the MBC reports itself up");
+                    }
+                    break;
+
+                case Stage.NotParked:
+                    if (state == MachineState.Ready)
+                    {
+                        _pose = _neutral;
+                        Enter(Stage.Ready, "parked, late");
                     }
                     break;
 
@@ -416,7 +549,7 @@ namespace Simph.Motion
             // After the switch, so the first Disengage goes out in the slot that
             // decided to park, whichever stage decided it. Valid in STANDBY and
             // ENGAGED; the pose is held, so the park adds no step of its own.
-            if (_stage == Stage.Disengaging && IsEngaged(state))
+            if ((_stage == Stage.Disengaging || _stage == Stage.NotParked) && IsEngaged(state))
                 command = MotionCommand.Disengage;
 
             if (IsDown && !_client.Present)
@@ -457,12 +590,13 @@ namespace Simph.Motion
             }
 
             bool park = _parkAfterCurrent;
+            bool stopped = movement.Stops != null;
             EndCurrent(completed: true);
 
             if (park)
-                ParkFromHere("parking after the movement");
+                ParkFromHere(stopped ? $"movement {movement.Id} stopped; parking" : "parking after the movement");
             else
-                Enter(Stage.Holding, $"movement {movement.Id} done");
+                Enter(Stage.Holding, stopped ? $"movement {movement.Id} stopped" : $"movement {movement.Id} done");
         }
 
 
@@ -503,8 +637,9 @@ namespace Simph.Motion
                     else
                     {
                         _parkAfterCurrent = true;
-                        _prepared = null;
-                        _detail = $"{reason}; parking once movement {_current!.Id} is done";
+                        DropPrepared($"{reason}: the platform parks");
+                        _detail = $"{reason}; parking once movement {_current!.Id} has stopped";
+                        AskForBrake(_now);
                     }
                     return;
 
@@ -531,12 +666,12 @@ namespace Simph.Motion
                     return;
 
                 case Stage.Holding:
-                    _prepared = null;
+                    DropPrepared("stopped");
                     _detail = "stopped";
                     return;
 
                 case Stage.Moving:
-                    _prepared = null;
+                    DropPrepared("stopped");
 
                     if (_now < _currentT0)
                     {
@@ -545,7 +680,8 @@ namespace Simph.Motion
                     }
                     else if (!_parkAfterCurrent)
                     {
-                        _detail = $"stopping: movement {_current!.Id} finishes first";
+                        _detail = $"stopping movement {_current!.Id}";
+                        AskForBrake(_now);
                     }
                     return;
 
@@ -616,7 +752,7 @@ namespace Simph.Motion
 
         private void LoseClient(Timestamp now, string what)
         {
-            _prepared = null;
+            DropPrepared(what);
 
             if (_stage == Stage.Moving && now < _currentT0)
             {
@@ -629,6 +765,9 @@ namespace Simph.Motion
                 _parkCountdownFrom = now;
                 _detail = $"{what}; parking in {_timings.LostClientHold.TotalSeconds:F0} s unless it comes back";
             }
+
+            // Nobody is there to see the stimulus out: it stops, and the platform holds.
+            if (_stage == Stage.Moving) AskForBrake(now);
         }
 
 
@@ -643,7 +782,6 @@ namespace Simph.Motion
                 return;
             }
 
-            _prepared = null;
             _parkCountdownFrom = null;
             _returnRequested = true;
             Enter(Stage.Returning, $"{reason}; returning to neutral first");
@@ -651,17 +789,31 @@ namespace Simph.Motion
 
         private void BeginDisengage(string reason)
         {
-            _prepared = null;
             _parkCountdownFrom = null;
             _returnRequested = false;
             Enter(Stage.Disengaging, reason);
         }
 
+        /// <summary>
+        /// Asks the host for a brake of the client's movement under way, from the
+        /// first slot <see cref="ServiceTimings.BrakeLead"/> ahead. Once per movement.
+        /// </summary>
+        private void AskForBrake(Timestamp now)
+        {
+            if (_stage != Stage.Moving || _current == null || now < _currentT0 || _brake != BrakeStage.None) return;
+
+            _brake = BrakeStage.Asked;
+            _brakeRequested = true;
+            _brakeAt = OnGrid(now + _timings.BrakeLead);
+        }
+
         /// <summary>A movement started for a T0 that has not come: nothing of it was sent.</summary>
         private void CancelPending()
         {
-            _finished.Add(new FinishedMovement(_current!, _currentT0, _now, began: false, completed: false));
+            _finished.Add(new FinishedMovement(_current!, _currentT0, _now, began: false, completed: false, _pose));
             _current = null;
+            _brake = BrakeStage.None;
+            _brakeRequested = false;
         }
 
         private void EndCurrent(bool completed)
@@ -669,13 +821,30 @@ namespace Simph.Motion
             if (_current == null) return;
 
             bool began = _now >= _currentT0;
-            _finished.Add(new FinishedMovement(_current, _currentT0, _now, began, completed && began));
+            bool whole = completed && began && _current.Stops == null;
+            _finished.Add(new FinishedMovement(_current, _currentT0, _now, began, whole, _pose));
             _current = null;
             _parkAfterCurrent = false;
+            _brake = BrakeStage.None;
+            _brakeRequested = false;
+        }
+
+        /// <summary>Drops the prepared movement, if there is one, and tells the client why.</summary>
+        private void DropPrepared(string reason)
+        {
+            if (_prepared == null) return;
+
+            _replies.Add(new DroppedReply(_prepared.Id, reason));
+            _prepared = null;
         }
 
         private void Enter(Stage stage, string detail)
         {
+            // A prepared movement lives only while the platform holds or moves. One
+            // left over from before a fault or a park would otherwise wait, and could
+            // be started after the next Engage.
+            if (stage != Stage.Holding && stage != Stage.Moving) DropPrepared(detail);
+
             _stage = stage;
             _stageStarted = _now;
             _detail = detail;

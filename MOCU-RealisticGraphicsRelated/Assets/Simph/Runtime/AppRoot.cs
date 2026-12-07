@@ -5,7 +5,7 @@ using Simph.MotionLink;
 
 using UnityEngine;
 
-namespace Simph.Unity
+namespace Simph.App
 {
     /// <summary>
     /// The composition root of Simph's side of the application (architecture D16): it
@@ -22,8 +22,8 @@ namespace Simph.Unity
     [DefaultExecutionOrder(-1000)]
     public sealed class AppRoot : MonoBehaviour
     {
-        [Tooltip("If no daemon runs, start it with the simulated MBC instead of the platform. " +
-                 "A daemon that already runs is used as it is: the bench panel says what it drives.")]
+        [Tooltip("Drive the simulated MBC instead of the platform. A daemon that already runs and drives " +
+                 "the other one is refused, and the bench panel says so.")]
         [SerializeField] private bool simulatedMbc = true;
 
         private readonly List<Message> _messages = new List<Message>();
@@ -49,8 +49,11 @@ namespace Simph.Unity
             Instance = this;
             DontDestroyOnLoad(gameObject);
 
-            // Debug.Log may be called from the link's own thread; Unity allows it.
-            Motion = new DaemonConnection(MotionDaemonPaths.StartInfo(simulatedMbc), program: "Unity", log: Debug.Log);
+            // Debug.Log may be called from the link's own thread; Unity allows it. A
+            // daemon of the other machine is refused, rather than used with a warning
+            // that has to be noticed (decision 7 of 2026-12-07).
+            Motion = new DaemonConnection(MotionDaemonPaths.StartInfo(simulatedMbc), program: "Unity", log: Debug.Log,
+                simulated: simulatedMbc);
         }
 
         private void Update()

@@ -21,6 +21,7 @@ namespace Simph.Core.Tests;
 /// and the simulated MBC in this process. The daemon here takes no machine-wide lock,
 /// so each test holds a lock of its own name to stand for "a daemon runs".
 /// </summary>
+[Collection(RealTimeTests.Name)]
 public class DaemonConnectionTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(8);
@@ -68,10 +69,18 @@ public class DaemonConnectionTests
             var clock = new SystemClock();
             Mbc = new FakeMbcServer(new IPEndPoint(IPAddress.Loopback, 0), clock, new MbcTimings(
                 powerUp: TimeSpan.FromMilliseconds(200), rise: TimeSpan.FromMilliseconds(300),
-                park: TimeSpan.FromMilliseconds(300), parkTail: TimeSpan.FromMilliseconds(100)));
+                park: TimeSpan.FromMilliseconds(300), parkTail: TimeSpan.FromMilliseconds(100),
+                silenceTimeout: TimeSpan.FromSeconds(1)));
             Running = new MotionDaemon(new DaemonOptions(RigSetup.Load(RigSetup.DefaultPath),
                 new IPEndPoint(IPAddress.Loopback, 0), Mbc.EndPoint, port, _folder, StatusResponseWord.Build(1000),
                 echoEvents: false, simulatedMbc: true));
+        }
+
+        /// <summary>Stops the daemon, so that every line is written, and reads its events.log.</summary>
+        public string StopAndReadEvents()
+        {
+            Running.Dispose();
+            return File.ReadAllText(Path.Combine(_folder, "events.log"));
         }
 
         public void Dispose()
@@ -116,6 +125,37 @@ public class DaemonConnectionTests
         PollUntil(connection, _ => connection.Status!.State == ServiceState.Holding);
     }
 
+    /// <summary>
+    /// Decision 7 of 2026-12-07 (Fable's S6): asked for the platform, a running daemon
+    /// of the simulated MBC is refused and the reason given; it is not tried again
+    /// every second, only when asked.
+    /// </summary>
+    [Fact]
+    public void A_daemon_of_the_other_machine_is_refused_and_left_alone_until_asked_again()
+    {
+        int port = FreeTcpPort();
+        string lockName = NewLockName();
+        using var held = DaemonInstance.TryAcquire(lockName);
+        using var daemon = new Daemon(port);
+        using var connection = new DaemonConnection(null, port, "test", lockName: lockName, simulated: false);
+
+        PollUntil(connection, _ => connection.State == DaemonLinkState.OtherMachine);
+        Assert.Contains("drives the simulated MBC", connection.Reason);
+        Assert.False(connection.Send(new EngageRequest()));
+
+        Thread.Sleep(2500);
+        Assert.Equal(DaemonLinkState.OtherMachine, connection.State);
+
+        connection.StartDaemon();
+        Thread.Sleep(1000);
+        Assert.Equal(DaemonLinkState.OtherMachine, connection.State);
+
+        // Two tries, one at the start and one when asked; never a Hello.
+        string events = daemon.StopAndReadEvents();
+        Assert.Equal(2, events.Split("client connected from").Length - 1);
+        Assert.DoesNotContain("client is test", events);
+    }
+
     [Fact]
     public void With_no_daemon_and_none_to_start_it_says_so()
     {
@@ -137,14 +177,16 @@ public class DaemonConnectionTests
 
         using (var first = new Daemon(port))
         {
-            PollUntil(connection, _ => connection.State == DaemonLinkState.Connected);
+            PollUntil(connection, _ => connection.State == DaemonLinkState.Connected && connection.Status != null);
         }
 
         PollUntil(connection, _ => connection.State != DaemonLinkState.Connected);
         Assert.NotEqual(string.Empty, connection.Reason);
 
+        // The first daemon's last status stays until the second one's arrives.
+        var firstDaemons = connection.Status;
         using var second = new Daemon(port);
-        var messages = PollUntil(connection, seen => connection.State == DaemonLinkState.Connected && seen.OfType<StatusReport>().Any());
-        Assert.Equal(ServiceState.Ready, messages.OfType<StatusReport>().Last().State);
+        PollUntil(connection, _ => connection.State == DaemonLinkState.Connected && connection.Status != firstDaemons);
+        Assert.Equal(ServiceState.Ready, connection.Status!.State);
     }
 }

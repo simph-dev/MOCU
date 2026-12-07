@@ -4,7 +4,7 @@ using Simph.MotionLink;
 
 using UnityEngine;
 
-namespace Simph.Unity
+namespace Simph.App
 {
     /// <summary>
     /// Where the motion daemon is and where its runs go, for AppRoot and the Editor

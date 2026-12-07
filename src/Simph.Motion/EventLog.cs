@@ -23,7 +23,9 @@ namespace Simph.Motion
     ///
     /// The loop hands over an immutable entry and never waits: the JSON is built and
     /// written on a thread of its own. A failing disk stops the file, not the daemon;
-    /// lines written after Dispose are dropped.
+    /// lines written after Dispose are dropped. Nothing about one entry may end that
+    /// thread: an exception there used to end the whole process, stream and all, with
+    /// the platform up (Fable's M3, 2026-12-07).
     /// </summary>
     public sealed class EventLog : IDisposable
     {
@@ -32,6 +34,7 @@ namespace Simph.Motion
         private readonly bool _echo;
         private readonly long _originNanoseconds;
         private readonly StreamWriter? _writer;
+        private readonly object _writeLock = new object();
         private volatile string? _problem;
 
         public EventLog(string folder, bool echoToConsole, Timestamp origin)
@@ -70,32 +73,80 @@ namespace Simph.Motion
             }
         }
 
+        /// <summary>
+        /// Writes one line now, on the caller's thread, past the queue: for the last
+        /// words of a process that an unhandled exception is ending, which the
+        /// writing thread would not live to write.
+        /// </summary>
+        public void WriteNow(Timestamp at, string kind, string text)
+        {
+            try
+            {
+                lock (_writeLock)
+                {
+                    if (_writer != null && _problem == null)
+                        _writer.WriteLine(Line(new Entry(DateTime.Now, at, kind, text, null)));
+                }
+            }
+            catch (Exception)
+            {
+                // The process is ending; stderr has it too.
+            }
+        }
+
         private void WriteOut()
         {
             foreach (var entry in _entries.GetConsumingEnumerable())
             {
-                if (_writer != null && _problem == null)
+                try
                 {
-                    try
-                    {
-                        _writer.WriteLine(Line(entry));
-                    }
-                    catch (Exception failed) when (failed is IOException || failed is UnauthorizedAccessException)
-                    {
-                        _problem = $"{failed.GetType().Name}: {failed.Message}";
-                    }
+                    WriteOne(entry);
                 }
-
-                if (_echo) Console.WriteLine($"{entry.Wall:HH:mm:ss.fff}  {entry.Text}");
+                catch (Exception failed)
+                {
+                    // Whatever it was, the file stops and the daemon is told; the
+                    // queue is still emptied.
+                    _problem ??= $"{failed.GetType().Name}: {failed.Message}";
+                }
             }
 
             try
             {
-                _writer?.Dispose();
+                lock (_writeLock) _writer?.Dispose();
             }
-            catch (IOException)
+            catch (Exception)
             {
             }
+        }
+
+        private void WriteOne(Entry entry)
+        {
+            if (_writer != null && _problem == null)
+            {
+                string line;
+
+                try
+                {
+                    line = Line(entry);
+                }
+                catch (ArgumentException unwritable)
+                {
+                    // A message type with no JSON form: the line goes without it.
+                    line = Line(new Entry(entry.Wall, entry.At, entry.Kind,
+                        $"{entry.Text} [the message could not be written: {unwritable.Message}]", null));
+                }
+
+                try
+                {
+                    lock (_writeLock) _writer.WriteLine(line);
+                }
+                catch (Exception failed) when (failed is IOException || failed is UnauthorizedAccessException)
+                {
+                    _problem = $"{failed.GetType().Name}: {failed.Message}";
+                }
+            }
+
+            if (_echo) Console.WriteLine($"{entry.Wall:HH:mm:ss.fff}  {entry.Text}");
         }
 
         private string Line(Entry entry)

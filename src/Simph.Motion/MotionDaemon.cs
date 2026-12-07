@@ -84,7 +84,9 @@ namespace Simph.Motion
     ///   the replies. A failure is reported for that movement; the daemon goes on.
     /// - the thread pool (<see cref="PrepareReturn"/>): the return to neutral before a
     ///   park. A failure means no return, and the service leaves the park to the MBC
-    ///   after <see cref="ServiceTimings.ReturnPrepareLimit"/>.
+    ///   after <see cref="ServiceTimings.ReturnPrepareLimit"/>. And (<see cref="PrepareBrake"/>)
+    ///   the brake of a movement stopped under way: a failure, or a brake late, means
+    ///   the movement finishes as planned.
     /// - motion-accept, motion-read, motion-write (<see cref="ClientListener"/>): the
     ///   client. Its own trouble ends its connection; a fault of the listener asks
     ///   for a shutdown, which parks first.
@@ -93,12 +95,17 @@ namespace Simph.Motion
     /// - moog-receive (<see cref="MachineLink"/>): the MBC's replies. Reads through
     ///   socket errors.
     /// - In Program: a watcher of the shutdown request, and with --run-seconds a timer.
+    ///
+    /// Every one of them catches everything at its top and reports it: an exception
+    /// let through on any thread ends the process, and with it the stream, with the
+    /// platform up (Fable's M3; the developer's rule of 2026-12-07 that one part
+    /// failing must not take another down). Should one get through all the same,
+    /// <see cref="NoteUnhandled"/> leaves its cause in events.log.
     /// </summary>
     public sealed class MotionDaemon : IDisposable
     {
         private static readonly TimeSpan StatusEveryWhileUp = TimeSpan.FromMilliseconds(10);
         private static readonly TimeSpan StatusEveryWhileDown = TimeSpan.FromMilliseconds(100);
-        private static readonly TimeSpan LinkErrorsEvery = TimeSpan.FromSeconds(1);
 
         // A shutdown with the MBC silent this long cannot park through it: it is left
         // to the MBC's own timeout (Fable's finding 6, 2026-12-01).
@@ -117,6 +124,8 @@ namespace Simph.Motion
         private readonly EventLog _events;
         private readonly ClientListener _clients;
         private readonly ReturnToNeutral _return;
+        private readonly MovementBrake _brake;
+        private readonly StepGuard _guard;
         private readonly PacedLoop _loop;
         private readonly Thread _loopThread;
         private readonly Thread _checker;
@@ -127,19 +136,13 @@ namespace Simph.Motion
 
         private readonly List<Message> _replies = new List<Message>();
         private readonly List<FinishedMovement> _finished = new List<FinishedMovement>();
+        private readonly LoopCounter _counts = new LoopCounter();
+        private readonly DaemonProblems _problems;
 
         // Touched by the loop thread only.
         private uint _faultWord1, _faultWord2, _faultWord3;
         private int _lastStatusVersion = -1;
         private Timestamp _lastStatusAt;
-        private int _slotsSent;
-        private long _droppedBefore;
-        private int _repliesBefore;
-        private double _lateMaxMicroseconds;
-        private Timestamp _linkErrorsCheckedAt;
-        private int _sendFailuresBefore, _receiveFailuresBefore;
-        private string _linkProblem = string.Empty;
-        private string? _telemetryProblemNoted, _eventsProblemNoted;
         private Timestamp? _shutdownRequestedAt;
 
         private volatile bool _shutdownRequested;
@@ -154,17 +157,22 @@ namespace Simph.Motion
             _origin = _clock.Now;
 
             _events = new EventLog(options.LogFolder, options.EchoEvents, _origin);
-            _service = new MotionService(options.Setup.Neutral, TimeSpan.FromMilliseconds(1), options.Timings);
+            var frame = options.Setup.Model.Frame;
+            _service = new MotionService(options.Setup.Neutral, frame, options.Timings);
             _link = new MachineLink(options.Host, options.Mbc, _clock);
             _telemetry = new TelemetryRecorder(_link, options.LogFolder, _clock, _origin, options.StopLogsBelowFreeGigabytes);
+            _problems = new DaemonProblems(_link, _telemetry, _events);
 
             var preparer = new MovementPreparer(options.Setup.Model, options.Setup.Envelope);
             _return = new ReturnToNeutral(options.Setup.Neutral, preparer, options.ReturnLimits);
+            _brake = new MovementBrake(preparer, options.ReturnLimits);
+            _guard = new StepGuard(StepGuard.AllowedStep(options.Setup.Envelope, frame));
             _clients = new ClientListener(options.ClientPort, preparer, _inbox.Enqueue,
                 what => _events.Write(_clock.Now, "client", what), Failed,
-                options.SimulatedMbc ? "simulated MBC" : $"{options.Setup.Name} at {options.Mbc}");
+                options.SimulatedMbc ? "simulated MBC" : $"{options.Setup.Name} at {options.Mbc}", options.SimulatedMbc,
+                DescribeRig(options, _origin));
 
-            _loop = new PacedLoop(TimeSpan.FromMilliseconds(1), _clock);
+            _loop = new PacedLoop(frame, _clock);
             _loopThread = new Thread(Run) { Name = "motion-loop", Priority = ThreadPriority.Highest };
             _checker = new Thread(Check) { IsBackground = true, Name = "motion-check" };
 
@@ -205,7 +213,28 @@ namespace Simph.Motion
         public void DropStream()
         {
             _events.Write(_clock.Now, "shutdown", "stream dropped; the MBC will park on its own timeout");
-            _dropStream.Cancel();
+
+            try
+            {
+                _dropStream.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Disposed: the stream has already ended.
+            }
+        }
+
+        /// <summary>
+        /// The last line of a process that an unhandled exception is ending, written
+        /// at once on the dying thread. Nothing here saves the process; it leaves the
+        /// cause where the developer will look.
+        /// </summary>
+        public void NoteUnhandled(object exception)
+        {
+            var thread = Thread.CurrentThread;
+            _events.WriteNow(_clock.Now, "failure",
+                $"unhandled exception on thread {thread.Name ?? thread.ManagedThreadId.ToString()}: the process ends here, " +
+                $"and the MBC parks on its own timeout if the platform is up: {exception}");
         }
 
         public void WaitUntilStopped() => _loopThread.Join();
@@ -246,13 +275,20 @@ namespace Simph.Motion
             var latest = _link.Latest;
             NoteFaultWords(latest, at);
 
-            var step = _service.Tick(at, Reading(latest, at));
+            var step = _guard.Pass(_service.Tick(at, Reading(latest, at)), latest?.Response.State, out string? jump);
+            if (jump != null)
+            {
+                _events.Write(at, "failure", jump);
+                _service.RequestDisengage(jump, at);
+            }
+
             var sent = _link.Send(slot, at, step.Command, _options.StatusResponseWord, step.Pose);
-            CountSlot(at, sent);
+            _counts.CountSlot(at, sent);
 
             StartReturnIfAsked();
+            StartBrakeIfAsked();
             SendReplies(at);
-            NoteLinkErrors(at);
+            _problems.NoteLinkErrors(at);
             SendStatus(at);
             QueueFinishedForCheck();
             LeaveIfIdle();
@@ -275,7 +311,7 @@ namespace Simph.Motion
                         break;
 
                     case Inbound.Kind.Offer:
-                        _events.Write(now, "request", $"<- Prepare {item.Movement!.Id}: {item.Movement.Plan}");
+                        _events.Write(now, "request", $"<- Prepare {item.Movement!.Id}: {item.Movement.Plan}{WarningsOf(item.Movement)}");
                         _service.Offer(item.Movement, now);
                         break;
 
@@ -285,13 +321,22 @@ namespace Simph.Motion
                         break;
 
                     case Inbound.Kind.Return:
-                        _events.Write(now, "daemon", $"return to neutral prepared: {item.Movement!.Plan}");
+                        _events.Write(now, "daemon", $"return to neutral prepared: {item.Movement!.Plan}{WarningsOf(item.Movement)}");
                         _service.OfferReturn(item.Movement, now);
                         break;
 
                     case Inbound.Kind.ReturnRefused:
                         _events.Write(now, "daemon", $"return to neutral not prepared: {item.Reason}");
                         _service.ReturnRefused(item.Reason!, now);
+                        break;
+
+                    // PrepareBrake has written what it made and how long it took.
+                    case Inbound.Kind.Brake:
+                        _service.OfferBrake(item.Movement!, now);
+                        break;
+
+                    case Inbound.Kind.BrakeRefused:
+                        _service.BrakeRefused(item.Movement!, item.Reason!, now);
                         break;
 
                     case Inbound.Kind.Shutdown:
@@ -302,20 +347,17 @@ namespace Simph.Motion
             }
         }
 
-        private void CountSlot(Timestamp due, Timestamp? sent)
-        {
-            if (sent == null) return;
-
-            _slotsSent++;
-            double late = (sent.Value.Nanoseconds - due.Nanoseconds) / 1e3;
-            if (late > _lateMaxMicroseconds) _lateMaxMicroseconds = late;
-        }
-
         // Tens of milliseconds of compensation and checks: not in the loop.
         private void StartReturnIfAsked()
         {
             if (_service.TakeReturnRequest(out var from))
                 ThreadPool.QueueUserWorkItem(_ => PrepareReturn(from));
+        }
+
+        private void StartBrakeIfAsked()
+        {
+            if (_service.TakeBrakeRequest(out var movement, out var brakeAt))
+                ThreadPool.QueueUserWorkItem(_ => PrepareBrake(movement!, brakeAt));
         }
 
         private void SendReplies(Timestamp at)
@@ -341,7 +383,7 @@ namespace Simph.Motion
             var every = _service.IsDown ? StatusEveryWhileDown : StatusEveryWhileUp;
             if (!changed && at - _lastStatusAt < every) return;
 
-            var status = _service.StatusWith(TakeLoopCounts(), Problems(at));
+            var status = _service.StatusWith(_counts.Counts(_loop.SlotsDropped, _link.ResponseCount), _problems.Describe(at));
             _clients.Send(status);
 
             if (changed)
@@ -352,20 +394,6 @@ namespace Simph.Motion
 
             _lastStatusVersion = _service.StatusVersion;
             _lastStatusAt = at;
-        }
-
-        private LoopCounts TakeLoopCounts()
-        {
-            long dropped = _loop.SlotsDropped;
-            int replies = _link.ResponseCount;
-
-            var counts = new LoopCounts(_slotsSent, (int)(dropped - _droppedBefore), replies - _repliesBefore, _lateMaxMicroseconds);
-
-            _slotsSent = 0;
-            _droppedBefore = dropped;
-            _repliesBefore = replies;
-            _lateMaxMicroseconds = 0;
-            return counts;
         }
 
         private void QueueFinishedForCheck()
@@ -416,7 +444,7 @@ namespace Simph.Motion
         {
             if (latest == null) return MachineReading.None;
 
-            return new MachineReading(latest.Response.State, !latest.Response.HasFault, latest.Pose, now - latest.Received);
+            return new MachineReading(latest.Response.State, latest.Pose, now - latest.Received);
         }
 
         /// <summary>
@@ -440,55 +468,6 @@ namespace Simph.Motion
             _events.Write(now, "mbc", $"MBC fault words {_faultWord1:X8} {_faultWord2:X8} {_faultWord3:X8} in {reply.State}");
         }
 
-        /// <summary>Once a second: socket errors on the MBC's link since the last look, for events.log and the status.</summary>
-        private void NoteLinkErrors(Timestamp now)
-        {
-            if (now - _linkErrorsCheckedAt < LinkErrorsEvery) return;
-            _linkErrorsCheckedAt = now;
-
-            int send = _link.SendFailures, receive = _link.ReceiveFailures;
-            int newSend = send - _sendFailuresBefore, newReceive = receive - _receiveFailuresBefore;
-            _sendFailuresBefore = send;
-            _receiveFailuresBefore = receive;
-
-            if (newSend == 0 && newReceive == 0)
-            {
-                _linkProblem = string.Empty;
-                return;
-            }
-
-            _linkProblem = $"the link to the MBC failed {newSend} sends and {newReceive} receives in the last second " +
-                           $"(last: {_link.LastSocketError})";
-            _events.Write(now, "mbc", _linkProblem);
-        }
-
-        /// <summary>Everything wrong besides the state, for the status; each new problem goes to events.log once.</summary>
-        private string Problems(Timestamp now)
-        {
-            var telemetry = _telemetry.Problem;
-            var events = _events.Problem;
-
-            if (telemetry != null && telemetry != _telemetryProblemNoted)
-            {
-                _telemetryProblemNoted = telemetry;
-                _events.Write(now, "problem", $"telemetry is not being written: {telemetry}");
-            }
-
-            if (events != null && events != _eventsProblemNoted)
-            {
-                _eventsProblemNoted = events;
-                Console.Error.WriteLine($"events.log is not being written: {events}");
-            }
-
-            if (telemetry == null && events == null && _linkProblem.Length == 0) return string.Empty;
-
-            var parts = new List<string>();
-            if (telemetry != null) parts.Add($"telemetry is not being written: {telemetry}");
-            if (events != null) parts.Add($"events.log is not being written: {events}");
-            if (_linkProblem.Length > 0) parts.Add(_linkProblem);
-            return string.Join("; ", parts);
-        }
-
 
         // ------------------------------------------------------- off the loop
 
@@ -507,6 +486,35 @@ namespace Simph.Motion
                 answer = Inbound.ReturnNotPrepared($"preparing it failed: {failed}");
             }
 
+            _inbox.Enqueue(answer);
+        }
+
+        /// <summary>
+        /// The brake, with how long it took to prepare in events.log: that time is
+        /// what <see cref="ServiceTimings.BrakeLead"/> must cover on this machine.
+        /// </summary>
+        private void PrepareBrake(PreparedMovement movement, TimeSpan brakeAt)
+        {
+            var began = _clock.Now;
+            Inbound answer;
+            string outcome;
+
+            try
+            {
+                var brake = _brake.Prepare(movement, brakeAt, out string reason);
+
+                answer = brake != null ? Inbound.ForBrake(brake) : Inbound.BrakeNotPrepared(movement, reason);
+                outcome = brake != null ? $"prepared: {brake.Plan}{WarningsOf(brake)}" : $"not prepared: {reason}";
+            }
+            catch (Exception failed)
+            {
+                // No brake: the movement finishes as planned.
+                answer = Inbound.BrakeNotPrepared(movement, $"preparing the brake failed: {failed.GetType().Name}: {failed.Message}");
+                outcome = $"failed: {failed}";
+            }
+
+            _events.Write(_clock.Now, "daemon", $"brake of movement {movement.Id} from {brakeAt.TotalSeconds:F3} s, " +
+                                                $"{(_clock.Now - began).TotalMilliseconds:F0} ms: {outcome}");
             _inbox.Enqueue(answer);
         }
 
@@ -535,12 +543,19 @@ namespace Simph.Motion
                     // A check that fails says nothing about the platform: that movement
                     // is reported without numbers, and the daemon goes on.
                     _events.Write(_clock.Now, "check", $"movement {finished.Movement.Id}: check failed: {failed}");
-                    report = new MovementDoneReport(finished.Movement.Id, finished.Completed,
+                    report = new MovementDoneReport(finished.Movement.Id, finished.Completed, finished.Stopped, finished.EndPose,
                         double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN);
                 }
 
-                _clients.Send(report);
-                _events.Write(_clock.Now, "check", $"-> {Describe(report)}", report);
+                try
+                {
+                    _clients.Send(report);
+                    _events.Write(_clock.Now, "check", $"-> {Describe(report)}", report);
+                }
+                catch (Exception failed)
+                {
+                    _events.Write(_clock.Now, "check", $"movement {finished.Movement.Id}: the report was not sent: {failed}");
+                }
             }
         }
 
@@ -551,6 +566,12 @@ namespace Simph.Motion
             _events.Write(_clock.Now, "failure", $"{where} failed: {failure}");
             RequestShutdown($"the failure in {where}");
         }
+
+        /// <summary>The platform as the client hears of it after Hello: from the same setup the daemon runs on.</summary>
+        private static RigReport DescribeRig(DaemonOptions options, Timestamp origin) =>
+            new RigReport(options.Setup.Name, options.Setup.Neutral, options.Setup.Envelope, options.Setup.Model,
+                options.Setup.Calibrations.Select(c => new RigCalibration(c.Kind, c.Id, c.ContentSha256)).ToList(),
+                Path.GetFullPath(options.LogFolder), origin);
 
         /// <summary>run.json: what this run was, and the zero of every time in its files.</summary>
         private void WriteRunDescription()
@@ -593,16 +614,21 @@ namespace Simph.Motion
         private static string MachineStateName(byte code) =>
             code == StatusReport.NoMachineState ? "no reply" : ((MachineState)code).ToString();
 
+        private static string WarningsOf(PreparedMovement movement) => Warnings(movement.Warnings);
+
+        private static string Warnings(string warnings) => warnings.Length == 0 ? string.Empty : $"; warnings: {warnings}";
+
         private static string Describe(Message message)
         {
             switch (message)
             {
                 case StartRequest m: return $"Start {m.MovementId} at {m.T0}";
-                case PreparedReply m: return $"Prepared {m.MovementId}";
+                case PreparedReply m: return $"Prepared {m.MovementId}{Warnings(m.Warnings)}";
                 case StartedReply m: return $"Started {m.MovementId} at {m.T0}";
                 case RefusedReply m: return $"Refused {m.Request} {m.MovementId}: {m.Reason}";
+                case DroppedReply m: return $"Dropped {m.MovementId}: {m.Reason}";
                 case MovementDoneReport m:
-                    return $"MovementDone {m.MovementId}: completed {m.Completed}, platform at 10/50/90% " +
+                    return $"MovementDone {m.MovementId}: completed {m.Completed}, stopped {m.Stopped} at {m.EndPose}, platform at 10/50/90% " +
                            $"{m.Platform10Milliseconds:F1}/{m.Platform50Milliseconds:F1}/{m.Platform90Milliseconds:F1} ms, " +
                            $"bend {m.BendMillimetres:F2} mm, end {m.EndErrorMillimetres:F2} mm, model rms {m.ModelRmsMillimetres:F2} mm";
                 default: return message.Type.ToString();

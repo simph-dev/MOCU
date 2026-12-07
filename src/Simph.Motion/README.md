@@ -20,15 +20,17 @@ anything and holds it until it exits; a second daemon, with the simulated MBC to
 the first one's process id and exits with code 3. Without the lock, a second daemon got
 in the first one's way and then died on the taken client port (measured 2026-11-30 with
 the simulated MBC). Exit codes: 0 done, 2 bad arguments or rig setup, 3 another daemon
-runs, 4 the daemon failed (`events.log` says where).
+runs, 4 the daemon failed (`events.log` says where), 5 the MBC's or the client port is
+taken (by v1's MoogControl, for one).
 
 Unity starts it through `DaemonLauncher` (`src/Simph.MotionLink`): outside Unity's
 Windows job, so that it outlives the Editor, and without a window. A window could be
 closed, and closing one ends the daemon at once without parking: 23 ms in a classic
 console window, 56 ms in Windows Terminal, nothing in `events.log`, the simulated
-platform left up (2026-12-01). Until the Unity side starts it by itself, the menu
-`Simph > Motion daemon` in the Unity project starts the Debug build in `build/` (the path
-Windows Firewall already admits) with its logs in the repository's `motion-logs/`.
+platform left up (2026-12-01). `AppRoot` starts it through `DaemonConnection` when a
+scene with it plays, and the menu `Simph > Motion daemon` starts it by hand. In the
+Editor both start the Debug build in `build/` (the path Windows Firewall already admits)
+with its logs in the repository's `motion-logs/`.
 Windows does not let a build replace the exe while it runs.
 
 It lives as long as Unity does:
@@ -91,38 +93,73 @@ binds the same host port (16386), so the two cannot stream to the MBC at once.
 One JSON object per line, UTF-8, by `MessageJson` in `src/Simph.MotionLink`; the
 message classes are in `Simph.Core.MotionProtocol`. Field names carry their units
 (`durationSeconds`, `t0Ns`, `surgeM`, `rollRad`). Each side's first message is `Hello`
-with its protocol number (now 2); a side that finds another number closes and says why,
-so a daemon and a Unity built from different sources never misread each other. The
-daemon's Hello also says what it drives, "simulated MBC" or the platform's name and
-address, so a panel can say plainly whether a press moves the platform. The
-client's end is `MotionClient`; it sends a heartbeat every 100 ms from a timer of its own.
+with its protocol number (now 3); a side that finds another number closes and says why,
+so a daemon and a Unity built from different sources never misread each other.
+
+The daemon speaks first. Its Hello says what it drives: `simulated` true or false, and
+"simulated MBC" or the platform's name and address in words. Then `Rig`: the neutral
+pose, the limits per axis and per leg and the longest movement, the platform model (the
+MBC's filter, the drive's lag and share, the leg geometry, the frame), the calibrations
+in use with their hashes, the daemon's run folder and the `originNs` of its files. These
+come from the daemon's own `rig-setup.json`, so the engine can check a session against
+the same numbers without a copy of them. The client says its Hello only after both, and
+a client that asked for the other machine leaves before it: `DaemonConnection` with
+`simulated: true` never drives the platform, and the daemon never counts it as a
+client. The client's end is `MotionClient`; it sends a heartbeat every 100 ms from a
+timer of its own.
 
 | client sends | the daemon answers |
 |---|---|
 | `Engage` | status `Engaging`, then `Holding` (12-12.7 s on this machine), or `Refused` |
-| `Prepare {id, from, to, duration, sigmas}` | `Prepared` once compensated and checked frame by frame, or `Refused` with the reason |
+| `Prepare {id, from, to, duration, sigmas}` | `Prepared` once compensated and checked frame by frame, with the checks' warnings (within a fifth of a limit; also in `events.log`), or `Refused` with the reason |
 | `Start {id, T0}` | `Started` with T0 moved up to the 1 ms grid, or `Refused` (not prepared, wrong start pose, T0 under 20 ms ahead, the MBC's last reply over 100 ms old) |
-| `Stop` | a movement under way finishes and the platform holds; one whose T0 has not come is cancelled |
-| `Park` | status `Parking`: back to neutral first if the platform is elsewhere, then Disengage; after the movement under way, if any |
+| `Stop` | a movement under way is braked to rest (below) and the platform holds where it stopped; one whose T0 has not come is cancelled |
+| `Park` | status `Parking`: back to neutral first if the platform is elsewhere, then Disengage; a movement under way is braked to rest first |
+
+Every prepared movement ends in `Started` or `Dropped` with the reason: Stop, Park, a
+newer Prepare, a fault or a park of the MBC's own, a lost client. A prepared movement
+lives only while the platform holds or moves, so one from before a fault cannot be
+started after the next Engage. One dropped because the client's connection closed is
+told to the next client that connects, since the reply would have gone nowhere.
 
 Which requests each state takes is one table, `RequestRules` in Core; the daemon refuses
 by it, and the control panel can grey out its buttons by it. After every movement the
-daemon sends `MovementDone`: when the platform covered 10, 50 and 90% of the way, its
-bend off the straight line, its end error, and how far the reported pose was from the
-platform model's prediction.
+daemon sends `MovementDone`: whether it was completed or stopped, the pose it ended at,
+when the platform covered 10, 50 and 90% of the way, its bend off the straight line, its
+end error, and how far the reported pose was from the platform model's prediction.
+
+### Stopping a movement under way
+
+Stop, Park and a lost client brake the movement under way instead of letting it finish
+(the developer's decision of 2026-12-07). From a brake point 500 ms ahead, each axis
+follows a quartic to rest that matches the movement's position, speed and acceleration
+there, so the platform stays on the movement's straight line and the command has no
+step. The brake takes the shortest time from 1 to 3 s whose acceleration keeps within
+the return to neutral's limits (0.25 m/s^2, 15 deg/s^2). It is compensated and checked
+frame by frame on the thread pool like any movement, and swapped in only if it is
+ready at least two frames before the brake point: up to then its table is the
+movement's own. The movement finishes as planned instead when that is sooner (a 1 s
+stimulus always), when it accelerates harder than those limits at the brake point,
+or when the brake is not ready in time. `events.log` has a line for each brake with
+how long it took to prepare: 43-45 ms for a 2.4 s brake against the fake MBC.
+Not yet measured on the platform.
 
 The status goes on every change, every 10 ms while the platform may be up and every
 100 ms while it is down. Besides the state it carries the pose commanded, the pose the
-MBC reports (about 107 ms behind), how old the MBC's last reply is, and the loop since
-the last status: slots sent, slots dropped, replies received, and the latest a command
-left after its slot. Unity draws the platform and the loop's dashboard from it.
+MBC reports (about 107 ms behind), how old the MBC's last reply is, and the loop: slots
+sent, slots dropped and replies received since the daemon began, and the latest a
+command left after its slot over the last whole second. Unity draws the platform and the
+loop's dashboard from it, taking the rates from two statuses about a second apart.
+Both ends keep only the latest status: the daemon never queues a second one behind one
+not yet written, and the client keeps it apart from the replies, so a client that stops
+reading for a while (the Editor paused) finds the present, not a backlog.
 
 ## What it does on its own
 
-- Client lost (connection closed, or no heartbeat for 0.5 s): a movement under way
-  finishes, a pending start is cancelled, nothing new starts, and after 10 s without the
-  client the platform parks. A client that comes back within the 10 s keeps it up. A
-  client counts as there only once it has said Hello in this protocol. A process that
+- Client lost (connection closed, or no heartbeat for 0.5 s): a movement under way is
+  braked to rest, a pending start is cancelled, nothing new starts, and after 10 s
+  without the client the platform parks. A client that comes back within the 10 s keeps
+  it up. A client counts as there only once it has said Hello in this protocol. A process that
   dies has its connection closed by Windows, and the daemon reads that at once: a killed
   console client was counted lost 0.37 s after the kill command (2026-12-06). The
   heartbeat is for the case a closed connection cannot show, a client hung with it open.
@@ -132,6 +169,15 @@ left after its slot. Unity draws the platform and the loop's dashboard from it.
   waits for READY.
 - State 0x8 ("Fault 1") for about a second at the end of a park is the normal end of
   every park on this machine; the daemon waits through it for READY and reports no fault.
+- Between the service and the socket, `StepGuard` checks every pose while the MBC is
+  ENGAGED: a step larger than any checked movement may take (two frames of the axis's
+  top speed: 1 mm on surge and sway, 0.6 mm on heave) is not sent. The guard holds the
+  last pose it let through until the MBC is READY, the reason goes to `events.log`, and
+  the service disengages at once, so the MBC parks from there. No path in the service
+  makes such a step today; the guard is for the day a change does.
+- A park not ended in 60 s (the MBC gives itself 40): status `NotParked`, "the platform
+  did not park; check the MBC". Disengage goes on for as long as the MBC reports itself
+  up, and the daemon is `Ready` once it parks. It takes no request meanwhile.
 - The MBC's latched fault words are not acted on (the daemon follows the MBC's state),
   but every change of them goes to `events.log`. Word 1 bit 28 (`0x10000000`, RTH
   Battery Low in CDS7330 Rev C) came up once, at the end of a park that interrupted a

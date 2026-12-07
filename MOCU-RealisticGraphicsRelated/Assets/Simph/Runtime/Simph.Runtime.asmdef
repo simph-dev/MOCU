@@ -1,6 +1,6 @@
 {
     "name": "Simph.Runtime",
-    "rootNamespace": "Simph.Unity",
+    "rootNamespace": "Simph.App",
     "references": [
         "Simph.Core",
         "Simph.MotionLink"

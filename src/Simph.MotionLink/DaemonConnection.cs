@@ -18,7 +18,14 @@ namespace Simph.MotionLink
         Connected,
 
         /// <summary>No daemon runs and this connection will not start one; <see cref="DaemonConnection.Reason"/> says why.</summary>
-        NoDaemon
+        NoDaemon,
+
+        /// <summary>
+        /// The daemon that runs drives the other machine than the one asked for: the
+        /// platform when the simulated MBC was, or the reverse. Left alone until
+        /// <see cref="DaemonConnection.StartDaemon"/>; <see cref="DaemonConnection.Reason"/> says which.
+        /// </summary>
+        OtherMachine
     }
 
 
@@ -43,6 +50,7 @@ namespace Simph.MotionLink
         private readonly string _program;
         private readonly string _lockName;
         private readonly Action<string> _log;
+        private readonly bool? _simulated;
         private readonly Thread _worker;
         private readonly AutoResetEvent _wake = new AutoResetEvent(false);
 
@@ -53,17 +61,27 @@ namespace Simph.MotionLink
         private volatile bool _startAsked;
         private volatile bool _disposed;
 
+        // A daemon of the other machine was found: not tried again until StartDaemon.
+        private volatile bool _heldOff;
+
         /// <param name="start">How to start the daemon if none runs; null never starts one.</param>
         /// <param name="program">This side's name in the daemon's log.</param>
         /// <param name="log">Where to say what this connection does: Unity's console, a test's output.</param>
+        /// <param name="simulated">
+        /// Which machine the daemon must drive: true the simulated MBC, false the
+        /// platform, null either. A daemon that drives the other one is refused before
+        /// this side says Hello, so that a press meant for the simulator never moves
+        /// the platform (Fable's S6, decision 7 of 2026-12-07).
+        /// </param>
         public DaemonConnection(DaemonStartInfo start, int port = MotionClient.DefaultPort, string program = "Unity",
-            Action<string> log = null, string lockName = DaemonInstance.LockName)
+            Action<string> log = null, string lockName = DaemonInstance.LockName, bool? simulated = null)
         {
             _start = start;
             _port = port;
             _program = program;
             _lockName = lockName;
             _log = log ?? (_ => { });
+            _simulated = simulated;
             _startAsked = start != null;
 
             _worker = new Thread(Work) { IsBackground = true, Name = "simph-daemon-connection" };
@@ -75,55 +93,55 @@ namespace Simph.MotionLink
         /// <summary>Why the connection is not up, in words; empty while it is.</summary>
         public string Reason => _state == DaemonLinkState.Connected ? string.Empty : _reason;
 
-        /// <summary>The daemon's latest status, or null before the first; kept after the connection drops.</summary>
+        /// <summary>
+        /// The daemon's latest status as of the last <see cref="Poll"/>, or null before
+        /// the first; kept after the connection drops.
+        /// </summary>
         public StatusReport Status => _status;
 
-        /// <summary>The daemon's Hello while connected: its protocol and build.</summary>
+        /// <summary>The daemon's Hello while connected: its protocol, its build, what it drives.</summary>
         public HelloMessage Daemon => _client?.Daemon;
 
+        /// <summary>The daemon's platform while connected: its neutral, limits, model and calibrations, and the daemon's run.</summary>
+        public RigReport Rig => _client?.Rig;
+
         /// <summary>
-        /// Once per frame on the main thread: moves what the daemon said since the last
-        /// call into <paramref name="into"/>, in order, and keeps <see cref="Status"/>.
+        /// Once per frame on the main thread: moves the replies and reports the daemon
+        /// sent since the last call into <paramref name="into"/>, in order, and takes
+        /// the latest status into <see cref="Status"/>. Statuses are not among the
+        /// messages: the latest is all a frame needs.
         /// </summary>
         public void Poll(List<Message> into)
         {
             var client = _client;
             if (client == null) return;
 
-            while (client.Received.TryTake(out var message))
-            {
-                if (message is StatusReport status) _status = status;
-                into.Add(message);
-            }
+            var status = client.LastStatus;
+            if (status != null) _status = status;
+
+            while (client.Received.TryTake(out var message)) into.Add(message);
         }
 
-        /// <summary>Sends a request; false when not connected, and nothing is sent.</summary>
+        /// <summary>
+        /// Queues a request and returns at once: the main thread never waits on the
+        /// daemon. False when not connected, and nothing is sent.
+        /// </summary>
         public bool Send(Message request)
         {
             var client = _client;
-            if (client == null || !client.Connected) return false;
-
-            try
-            {
-                client.Send(request);
-                return true;
-            }
-            catch (IOException)
-            {
-                return false;
-            }
-            catch (ObjectDisposedException)
-            {
-                return false;
-            }
+            return client != null && client.Send(request);
         }
 
-        /// <summary>Starts the daemon now if none runs, as at the beginning.</summary>
+        /// <summary>
+        /// Starts the daemon now if none runs, as at the beginning, and tries again a
+        /// daemon of the other machine that was left alone.
+        /// </summary>
         public void StartDaemon()
         {
-            if (_start == null) return;
+            if (_disposed) return;
 
-            _startAsked = true;
+            _heldOff = false;
+            if (_start != null) _startAsked = true;
             _wake.Set();
         }
 
@@ -131,26 +149,62 @@ namespace Simph.MotionLink
         {
             while (!_disposed)
             {
-                var client = _client;
-
-                if (client != null && !client.Connected)
+                try
                 {
-                    string reason = client.DisconnectReason ?? "the connection dropped";
-
-                    // Once, not every second: a daemon taken by another client turns
-                    // this one away on every try.
-                    if (reason != _reason) _log($"Motion daemon: connection ended: {reason}");
-
-                    _reason = reason;
+                    LookAfterTheConnection();
+                }
+                catch (Exception failed)
+                {
+                    // Anything at all: this thread is the application's only way to
+                    // the daemon, and an exception that ended it would leave the panel
+                    // "Connecting" for good, or end a process other than Unity's.
+                    _reason = $"the connection's worker failed, trying again: {failed.GetType().Name}: {failed.Message}";
                     _state = DaemonLinkState.Connecting;
-                    _client = null;
-                    client.Dispose();
-                    client = null;
+                    SafeLog(_reason);
                 }
 
-                if (client == null) TryConnect();
+                try
+                {
+                    _wake.WaitOne(RetryEvery);
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+            }
+        }
 
-                _wake.WaitOne(RetryEvery);
+        private void LookAfterTheConnection()
+        {
+            var client = _client;
+
+            if (client != null && !client.Connected)
+            {
+                string reason = client.DisconnectReason ?? "the connection dropped";
+
+                // Once, not every second: a daemon taken by another client turns
+                // this one away on every try.
+                if (reason != _reason) SafeLog($"Motion daemon: connection ended: {reason}");
+
+                _reason = reason;
+                _state = DaemonLinkState.Connecting;
+                _client = null;
+                client.Dispose();
+                client = null;
+            }
+
+            if (client == null && !_heldOff) TryConnect();
+        }
+
+        /// <summary>The log is the caller's (Unity's console); a failure in it is not this thread's to die of.</summary>
+        private void SafeLog(string text)
+        {
+            try
+            {
+                _log(text);
+            }
+            catch (Exception)
+            {
             }
         }
 
@@ -174,7 +228,7 @@ namespace Simph.MotionLink
             MotionClient connected;
             try
             {
-                connected = new MotionClient(_port, _program);
+                connected = new MotionClient(_port, _program, _simulated);
             }
             catch (SocketException)
             {
@@ -183,9 +237,32 @@ namespace Simph.MotionLink
                 return;
             }
 
+            if (connected.DrivesOtherMachine)
+            {
+                // Not tried again by itself: the right daemon can start only once this
+                // one is stopped, and a try every second would fill the logs.
+                _heldOff = true;
+                _reason = $"{connected.DisconnectReason}. Stop that daemon, then connect again";
+                _state = DaemonLinkState.OtherMachine;
+                SafeLog($"Motion daemon: {_reason}");
+                connected.Dispose();
+                return;
+            }
+
+            // Turned away before this side's Hello (another client holds the daemon, or
+            // it speaks another protocol): said once, as a dropped connection is.
+            if (!connected.Connected)
+            {
+                string reason = connected.DisconnectReason ?? "the daemon closed the connection";
+                if (reason != _reason) SafeLog($"Motion daemon: {reason}");
+                _reason = reason;
+                connected.Dispose();
+                return;
+            }
+
             _client = connected;
             _state = DaemonLinkState.Connected;
-            _log($"Motion daemon: connected on port {_port}");
+            SafeLog($"Motion daemon: connected on port {_port}");
         }
 
         private bool Launch()
@@ -193,7 +270,7 @@ namespace Simph.MotionLink
             try
             {
                 var started = DaemonLauncher.Start(_start.ExePath, _start.Arguments);
-                _log(started.LeftStartersJob
+                SafeLog(started.LeftStartersJob
                     ? $"Motion daemon started without a window: pid {started.ProcessId}, outside this process's job."
                     : $"Motion daemon started (pid {started.ProcessId}) inside this process's job: Windows did not let it leave.");
                 _reason = "waiting for the daemon to listen";
@@ -203,7 +280,7 @@ namespace Simph.MotionLink
             {
                 _state = DaemonLinkState.NoDaemon;
                 _reason = $"could not start the daemon: {failed.Message}";
-                _log($"Motion daemon: {_reason}");
+                SafeLog($"Motion daemon: {_reason}");
                 return false;
             }
         }

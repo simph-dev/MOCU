@@ -6,7 +6,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-namespace Simph.Unity
+namespace Simph.App
 {
     /// <summary>
     /// Opens the motion bench scene: an AppRoot and the bench panel, nothing of v1, so

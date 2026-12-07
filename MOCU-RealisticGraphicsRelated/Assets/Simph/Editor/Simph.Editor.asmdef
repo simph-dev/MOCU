@@ -1,6 +1,6 @@
 {
     "name": "Simph.Editor",
-    "rootNamespace": "Simph.Unity",
+    "rootNamespace": "Simph.App",
     "references": [
         "Simph.Runtime",
         "Simph.Core",

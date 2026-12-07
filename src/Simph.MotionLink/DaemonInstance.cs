@@ -5,9 +5,10 @@ namespace Simph.MotionLink
 {
     /// <summary>
     /// The machine-wide lock that lets one motion daemon run at a time. There is one
-    /// MBC, one UDP port for it, one telemetry ring and one client port, so a second
+    /// MBC, one UDP port for it, one client port and one folder of logs, so a second
     /// daemon can only get in the way of the first: before this lock, a second one
-    /// rewrote the ring's header under the first and then failed on the client port.
+    /// rewrote the first one's shared telemetry (a memory ring, since dropped) and then
+    /// failed on the client port.
     /// The daemon takes the lock before it touches anything and holds it until it exits;
     /// Unity only looks whether it is held, to decide whether to start a daemon.
     ///

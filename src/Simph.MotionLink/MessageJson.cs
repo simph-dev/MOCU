@@ -1,11 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 using Simph.Core.Geometry;
+using Simph.Core.Motion.Limits;
 using Simph.Core.MotionProtocol;
+using Simph.Core.Platform;
 using Simph.Core.Time;
 
 namespace Simph.MotionLink
@@ -25,9 +28,13 @@ namespace Simph.MotionLink
     {
         /// <summary>
         /// Raised whenever a message changes in a way the other side would misread.
-        /// 1 was the binary codec of 2026-11-29; 2 is JSON with Hello (2026-12-01).
+        /// 1 was the binary codec of 2026-11-29; 2 is JSON with Hello (2026-12-01); 3
+        /// (2026-12-07) says in MovementDone whether a movement was stopped and where it ended,
+        /// carries the checks' warnings in Prepared, has the state NotParked, gives the
+        /// status's loop counts as totals since the daemon began, says in the daemon's Hello
+        /// whether it drives the simulated MBC, follows that Hello with Rig, and has Dropped.
         /// </summary>
-        public const int Protocol = 2;
+        public const int Protocol = 3;
 
         public static string Encode(Message message) => ToJson(message).ToString(Formatting.None);
 
@@ -69,6 +76,17 @@ namespace Simph.MotionLink
                     json["program"] = m.Program;
                     json["build"] = m.Build;
                     json["machine"] = m.Machine;
+                    json["simulated"] = m.Simulated;
+                    break;
+
+                case RigReport m:
+                    json["name"] = m.Name;
+                    json["neutral"] = Pose(m.Neutral);
+                    json["envelope"] = Envelope(m.Envelope);
+                    json["model"] = Model(m.Model);
+                    json["calibrations"] = Calibrations(m.Calibrations);
+                    json["runFolder"] = m.RunFolder;
+                    json["originNs"] = m.Origin.Nanoseconds;
                     break;
 
                 case EngageRequest _:
@@ -112,6 +130,7 @@ namespace Simph.MotionLink
 
                 case PreparedReply m:
                     json["movementId"] = m.MovementId;
+                    json["warnings"] = m.Warnings;
                     break;
 
                 case StartedReply m:
@@ -125,9 +144,16 @@ namespace Simph.MotionLink
                     json["reason"] = m.Reason;
                     break;
 
+                case DroppedReply m:
+                    json["movementId"] = m.MovementId;
+                    json["reason"] = m.Reason;
+                    break;
+
                 case MovementDoneReport m:
                     json["movementId"] = m.MovementId;
                     json["completed"] = m.Completed;
+                    json["stopped"] = m.Stopped;
+                    json["endPose"] = Pose(m.EndPose);
                     json["platform10Ms"] = Number(m.Platform10Milliseconds);
                     json["platform50Ms"] = Number(m.Platform50Milliseconds);
                     json["platform90Ms"] = Number(m.Platform90Milliseconds);
@@ -151,9 +177,25 @@ namespace Simph.MotionLink
             switch (type)
             {
                 case MessageType.Hello:
-                    // "machine" came after the first builds of protocol 2: absent reads as empty.
+                    // Read leniently: a Hello of another protocol must still be read to
+                    // say which protocol it is. "machine" came late in protocol 2,
+                    // "simulated" in 3; absent, they read as empty and false.
                     return new HelloMessage(Int(json, "protocol"), Text(json, "program"), Text(json, "build"),
-                        json["machine"] == null ? string.Empty : Text(json, "machine"));
+                        json["machine"] == null ? string.Empty : Text(json, "machine"),
+                        json["simulated"] != null && Bool(json, "simulated"));
+
+                case MessageType.Rig:
+                    try
+                    {
+                        return new RigReport(Text(json, "name"), Pose(json, "neutral"), Envelope(Object(json, "envelope")),
+                            Model(Object(json, "model")), Calibrations(json, "calibrations"), Text(json, "runFolder"),
+                            new Timestamp(Long(json, "originNs")));
+                    }
+                    catch (ArgumentException bad)
+                    {
+                        // A limit or a model the Core types refuse: a zero speed limit, say.
+                        throw new FormatException($"Rig: {bad.Message}", bad);
+                    }
 
                 case MessageType.Engage: return new EngageRequest();
                 case MessageType.Park: return new ParkRequest();
@@ -181,12 +223,12 @@ namespace Simph.MotionLink
                         DoubleOr(json, "replyAgeMs", double.PositiveInfinity),
                         Int(json, "preparedMovementId"), Int(json, "currentMovementId"), Text(json, "detail"),
                         new Timestamp(Long(json, "atNs")),
-                        new LoopCounts(Int(loop, "slotsSent"), Int(loop, "slotsDropped"), Int(loop, "repliesReceived"),
+                        new LoopCounts(Long(loop, "slotsSent"), Long(loop, "slotsDropped"), Long(loop, "repliesReceived"),
                             DoubleOr(loop, "lateMaxUs", double.NaN)),
                         Text(json, "problem"));
 
                 case MessageType.Prepared:
-                    return new PreparedReply(Int(json, "movementId"));
+                    return new PreparedReply(Int(json, "movementId"), Text(json, "warnings"));
 
                 case MessageType.Started:
                     return new StartedReply(Int(json, "movementId"), new Timestamp(Long(json, "t0Ns")));
@@ -194,8 +236,12 @@ namespace Simph.MotionLink
                 case MessageType.Refused:
                     return new RefusedReply(Enum<MessageType>(json, "request"), Int(json, "movementId"), Text(json, "reason"));
 
+                case MessageType.Dropped:
+                    return new DroppedReply(Int(json, "movementId"), Text(json, "reason"));
+
                 case MessageType.MovementDone:
                     return new MovementDoneReport(Int(json, "movementId"), Bool(json, "completed"),
+                        Bool(json, "stopped"), Pose(json, "endPose"),
                         DoubleOr(json, "platform10Ms", double.NaN), DoubleOr(json, "platform50Ms", double.NaN),
                         DoubleOr(json, "platform90Ms", double.NaN), DoubleOr(json, "bendMm", double.NaN),
                         DoubleOr(json, "endErrorMm", double.NaN), DoubleOr(json, "modelRmsMm", double.NaN));
@@ -218,9 +264,73 @@ namespace Simph.MotionLink
             ["yawRad"] = pose.Yaw
         };
 
-        /// <summary>JSON has no NaN or infinity: "not measured" and "never" go as null.</summary>
+        /// <summary>JSON has no NaN or infinity: "not measured", "never" and "unchecked" go as null.</summary>
         private static JToken Number(double value) =>
             double.IsNaN(value) || double.IsInfinity(value) ? JValue.CreateNull() : new JValue(value);
+
+        // Metres or radians, as the axis's name says, and per second, per second squared.
+        private static JObject Envelope(MotionEnvelope envelope) => new JObject
+        {
+            ["surgeM"] = Limits(envelope[Axis.Surge]),
+            ["swayM"] = Limits(envelope[Axis.Sway]),
+            ["heaveM"] = Limits(envelope[Axis.Heave]),
+            ["rollRad"] = Limits(envelope[Axis.Roll]),
+            ["pitchRad"] = Limits(envelope[Axis.Pitch]),
+            ["yawRad"] = Limits(envelope[Axis.Yaw]),
+            ["legs"] = envelope.Legs == null
+                ? (JToken)JValue.CreateNull()
+                : new JObject
+                {
+                    ["shortestM"] = envelope.Legs.ShortestMetres,
+                    ["longestM"] = envelope.Legs.LongestMetres,
+                    ["geometry"] = Geometry(envelope.Legs.Geometry)
+                },
+            ["maxMovementSeconds"] = envelope.MaxDuration.HasValue
+                ? (JToken)new JValue(envelope.MaxDuration.Value.TotalSeconds)
+                : JValue.CreateNull()
+        };
+
+        private static JObject Limits(AxisLimits limits) => new JObject
+        {
+            ["min"] = Number(limits.MinPosition),
+            ["max"] = Number(limits.MaxPosition),
+            ["speedPerS"] = Number(limits.MaxSpeed),
+            ["accelerationPerS2"] = Number(limits.MaxAcceleration)
+        };
+
+        private static JObject Model(PlatformModel model) => new JObject
+        {
+            ["filterAcceleration"] = new JObject
+            {
+                ["surgeMPerS2"] = model.FilterAcceleration.Surge,
+                ["swayMPerS2"] = model.FilterAcceleration.Sway,
+                ["heaveMPerS2"] = model.FilterAcceleration.Heave,
+                ["rollRadPerS2"] = model.FilterAcceleration.Roll,
+                ["pitchRadPerS2"] = model.FilterAcceleration.Pitch,
+                ["yawRadPerS2"] = model.FilterAcceleration.Yaw
+            },
+            ["driveLagSeconds"] = model.DriveLag.TotalSeconds,
+            ["driveDirectShare"] = model.DriveDirectShare,
+            ["legGeometry"] = Geometry(model.LegGeometry),
+            ["frameSeconds"] = model.Frame.TotalSeconds
+        };
+
+        private static JObject Geometry(HexapodGeometry geometry) => new JObject
+        {
+            ["baseRadialM"] = geometry.BaseRadialMetres,
+            ["baseTransverseM"] = geometry.BaseTransverseMetres,
+            ["platformRadialM"] = geometry.PlatformRadialMetres,
+            ["platformTransverseM"] = geometry.PlatformTransverseMetres,
+            ["settledJointSeparationM"] = geometry.SettledJointSeparationMetres
+        };
+
+        private static JArray Calibrations(IReadOnlyList<RigCalibration> calibrations)
+        {
+            var array = new JArray();
+            foreach (var calibration in calibrations)
+                array.Add(new JObject { ["kind"] = calibration.Kind, ["id"] = calibration.Id, ["sha256"] = calibration.ContentSha256 });
+            return array;
+        }
 
 
         // ------------------------------------------------------------- reading
@@ -299,9 +409,76 @@ namespace Simph.MotionLink
             throw new FormatException($"\"{name}\" is not a known {typeof(T).Name}: {text}");
         }
 
-        /// <summary>Exact to the tick: TimeSpan.FromSeconds rounds to milliseconds on Unity's .NET Framework profile.</summary>
-        private static TimeSpan Seconds(JObject json, string name) =>
-            TimeSpan.FromTicks((long)Math.Round(Double(json, name) * TimeSpan.TicksPerSecond));
+        private static TimeSpan Seconds(JObject json, string name)
+        {
+            try
+            {
+                return Durations.FromSeconds(Double(json, name));
+            }
+            catch (ArgumentOutOfRangeException bad)
+            {
+                throw new FormatException($"\"{name}\" is not a duration: {bad.Message}", bad);
+            }
+        }
+
+        private static MotionEnvelope Envelope(JObject json)
+        {
+            var legsToken = Field(json, "legs");
+            LegLimits legs = null;
+            if (legsToken.Type != JTokenType.Null)
+            {
+                var l = Object(json, "legs");
+                legs = new LegLimits(Geometry(Object(l, "geometry")), Double(l, "shortestM"), Double(l, "longestM"));
+            }
+
+            var maxDuration = Field(json, "maxMovementSeconds").Type == JTokenType.Null
+                ? (TimeSpan?)null
+                : Seconds(json, "maxMovementSeconds");
+
+            return new MotionEnvelope(
+                roll: Limits(json, "rollRad"), pitch: Limits(json, "pitchRad"), yaw: Limits(json, "yawRad"),
+                surge: Limits(json, "surgeM"), sway: Limits(json, "swayM"), heave: Limits(json, "heaveM"),
+                legs: legs, maxDuration: maxDuration);
+        }
+
+        /// <summary>A null bound is one the lab has not set: unchecked, as the setup's own null.</summary>
+        private static AxisLimits Limits(JObject json, string axis)
+        {
+            var limits = Object(json, axis);
+            return new AxisLimits(
+                DoubleOr(limits, "min", double.NegativeInfinity), DoubleOr(limits, "max", double.PositiveInfinity),
+                DoubleOr(limits, "speedPerS", double.PositiveInfinity),
+                DoubleOr(limits, "accelerationPerS2", double.PositiveInfinity));
+        }
+
+        private static PlatformModel Model(JObject json)
+        {
+            var a = Object(json, "filterAcceleration");
+            var filterAcceleration = new Pose6(Double(a, "rollRadPerS2"), Double(a, "pitchRadPerS2"), Double(a, "yawRadPerS2"),
+                Double(a, "surgeMPerS2"), Double(a, "swayMPerS2"), Double(a, "heaveMPerS2"));
+
+            return new PlatformModel(filterAcceleration, Seconds(json, "driveLagSeconds"), Double(json, "driveDirectShare"),
+                Geometry(Object(json, "legGeometry")), Seconds(json, "frameSeconds"));
+        }
+
+        private static HexapodGeometry Geometry(JObject json) => new HexapodGeometry(
+            Double(json, "baseRadialM"), Double(json, "baseTransverseM"),
+            Double(json, "platformRadialM"), Double(json, "platformTransverseM"),
+            Double(json, "settledJointSeparationM"));
+
+        private static IReadOnlyList<RigCalibration> Calibrations(JObject json, string name)
+        {
+            if (!(Field(json, name) is JArray array)) throw new FormatException($"\"{name}\" is not a list");
+
+            var calibrations = new List<RigCalibration>();
+            foreach (var item in array)
+            {
+                if (!(item is JObject c)) throw new FormatException($"an item of \"{name}\" is not an object: {item}");
+                calibrations.Add(new RigCalibration(Text(c, "kind"), Text(c, "id"), Text(c, "sha256")));
+            }
+
+            return calibrations;
+        }
 
         private static Pose6 Pose(JObject json, string name)
         {

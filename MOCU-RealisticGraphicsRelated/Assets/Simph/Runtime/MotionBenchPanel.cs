@@ -8,7 +8,7 @@ using Simph.MotionLink;
 
 using UnityEngine;
 
-namespace Simph.Unity
+namespace Simph.App
 {
     /// <summary>
     /// A bench for the motion daemon until the UI framework (architecture D17) is
@@ -30,14 +30,9 @@ namespace Simph.Unity
         private int _nextMovementId = 1;
         private int _startWhenPrepared;
 
-        // Where the platform rose to: Back returns there.
-        private Pose6? _home;
-        private ServiceState? _lastState;
-
-        // The loop over about a second, summed from the statuses' counts.
-        private long _windowStartNanoseconds;
-        private int _sent, _dropped, _replies;
-        private double _lateMaxMicroseconds;
+        // The loop's rates come from the difference of two statuses' totals about a
+        // second apart: the frame sees only the latest status, not each one.
+        private StatusReport _loopFrom;
         private string _loopLine = "loop: no status yet";
 
         private void Update()
@@ -45,19 +40,18 @@ namespace Simph.Unity
             var root = AppRoot.Instance;
             if (root == null || root.Motion == null) return;
 
+            var status = root.Motion.Status;
+            if (status != null) CountLoop(status);
+
             foreach (var message in root.MotionMessages)
             {
                 switch (message)
                 {
-                    case StatusReport status:
-                        CountLoop(status);
-                        NoteHome(status);
-                        break;
-
                     case PreparedReply prepared when prepared.MovementId == _startWhenPrepared:
                         _startWhenPrepared = 0;
                         root.Motion.Send(new StartRequest(prepared.MovementId, _clock.Now + TimeSpan.FromMilliseconds(100)));
-                        Note($"prepared {prepared.MovementId}; starts in 100 ms");
+                        Note($"prepared {prepared.MovementId}; starts in 100 ms" +
+                             (prepared.Warnings.Length > 0 ? $"; warnings: {prepared.Warnings}" : ""));
                         break;
 
                     case StartedReply started:
@@ -69,8 +63,14 @@ namespace Simph.Unity
                         Note($"refused {refused.Request} {refused.MovementId}: {refused.Reason}");
                         break;
 
+                    case DroppedReply dropped:
+                        if (dropped.MovementId == _startWhenPrepared) _startWhenPrepared = 0;
+                        Note($"dropped {dropped.MovementId}: {dropped.Reason}");
+                        break;
+
                     case MovementDoneReport done:
-                        Note($"done {done.MovementId}: 10/50/90% at {done.Platform10Milliseconds:F0}/{done.Platform50Milliseconds:F0}/" +
+                        string ended = done.Stopped ? "stopped" : done.Completed ? "done" : "cut short";
+                        Note($"{ended} {done.MovementId}: 10/50/90% at {done.Platform10Milliseconds:F0}/{done.Platform50Milliseconds:F0}/" +
                              $"{done.Platform90Milliseconds:F0} ms, bend {done.BendMillimetres:F2} mm, end {done.EndErrorMillimetres:F2} mm");
                         break;
                 }
@@ -94,11 +94,23 @@ namespace Simph.Unity
             var status = link.Status;
             var daemon = link.Daemon;
 
+            var colour = GUI.color;
+            if (link.State == DaemonLinkState.OtherMachine) GUI.color = Warning;
             GUILayout.Label($"Link: {link.State}{(link.Reason.Length > 0 ? ": " + link.Reason : string.Empty)}");
+            GUI.color = colour;
+
             if (daemon != null) MachineLine(daemon);
 
             if (status != null)
             {
+                // The connection keeps the last status after the link drops. Unmarked, a
+                // frozen "Holding, last reply 1 ms ago" would read as live.
+                if (link.State != DaemonLinkState.Connected)
+                {
+                    GUILayout.Label("Last status before the link was lost:");
+                    GUI.color = Stale;
+                }
+
                 string age = double.IsInfinity(status.ReplyAgeMilliseconds) ? "never" : $"{status.ReplyAgeMilliseconds:F0} ms ago";
                 GUILayout.Label($"State: {status.State}    MBC state: {MachineState(status.MachineStateCode)}, last reply {age}");
                 GUILayout.Label($"Detail: {status.Detail}");
@@ -106,6 +118,7 @@ namespace Simph.Unity
                 GUILayout.Label($"Reported:  {(status.ReportedPose.HasValue ? Describe(status.ReportedPose.Value) : "none yet")}");
                 GUILayout.Label(_loopLine);
                 if (status.Problem.Length > 0) GUILayout.Label($"Problem: {status.Problem}");
+                GUI.color = colour;
             }
 
             bool up = link.State == DaemonLinkState.Connected && status != null;
@@ -115,15 +128,16 @@ namespace Simph.Unity
             GUILayout.BeginHorizontal();
             if (Button("Engage", up && RequestRules.Accepts(state, MessageType.Engage))) link.Send(new EngageRequest());
             if (Button("Move", canMove)) MoveTo(status.Pose + Away());
-            if (Button("Back", canMove && _home.HasValue)) MoveTo(_home.Value);
+            if (Button("Back", canMove && link.Rig != null)) MoveTo(link.Rig.Neutral);
             if (Button("Stop", up && RequestRules.Accepts(state, MessageType.Stop))) link.Send(new StopRequest());
             if (Button("Park", up && RequestRules.Accepts(state, MessageType.Park))) link.Send(new ParkRequest());
             GUILayout.EndHorizontal();
 
             if (link.State == DaemonLinkState.NoDaemon && GUILayout.Button("Start the daemon")) link.StartDaemon();
+            if (link.State == DaemonLinkState.OtherMachine && GUILayout.Button("Connect again")) link.StartDaemon();
 
             GUILayout.Label($"Move: {distanceMetres * 100:F0} cm at {headingDegrees:F0}° over {durationSeconds:F1} s " +
-                            "(set on this component); Back: to where the platform rose to.");
+                            "(set on this component); Back: to neutral.");
 
             foreach (var line in _lines) GUILayout.Label(line);
             GUILayout.EndArea();
@@ -132,16 +146,16 @@ namespace Simph.Unity
         /// <summary>Says in red when a press moves the real platform.</summary>
         private static void MachineLine(HelloMessage daemon)
         {
-            bool simulated = daemon.Machine == "simulated MBC";
             var before = GUI.color;
-            if (!simulated) GUI.color = new Color(1f, 0.35f, 0.35f);
+            if (!daemon.Simulated) GUI.color = Warning;
 
-            GUILayout.Label(simulated
-                ? "Drives: the simulated MBC"
-                : $"DRIVES THE PLATFORM: {(daemon.Machine.Length > 0 ? daemon.Machine : "a daemon that does not say what it drives")}");
+            GUILayout.Label(daemon.Simulated ? "Drives: the simulated MBC" : $"DRIVES THE PLATFORM: {daemon.Machine}");
 
             GUI.color = before;
         }
+
+        private static readonly Color Warning = new Color(1f, 0.35f, 0.35f);
+        private static readonly Color Stale = new Color(1f, 1f, 1f, 0.45f);
 
         private static bool Button(string text, bool enabled)
         {
@@ -165,34 +179,29 @@ namespace Simph.Unity
             int id = _nextMovementId++;
 
             _startWhenPrepared = id;
-            root.Motion.Send(new PrepareRequest(id, from, to, TimeSpan.FromSeconds(durationSeconds), 3.0));
+            root.Motion.Send(new PrepareRequest(id, from, to, Durations.FromSeconds(durationSeconds), 3.0));
             Note($"prepare {id}");
-        }
-
-        private void NoteHome(StatusReport status)
-        {
-            if (_lastState == ServiceState.Engaging && status.State == ServiceState.Holding) _home = status.Pose;
-            if (status.State == ServiceState.Ready) _home = null;
-            _lastState = status.State;
         }
 
         private void CountLoop(StatusReport status)
         {
-            if (_windowStartNanoseconds == 0) _windowStartNanoseconds = status.At.Nanoseconds;
+            // Fewer slots than before: a daemon started again, whose totals began at 0.
+            if (_loopFrom == null || status.Loop.SlotsSent < _loopFrom.Loop.SlotsSent)
+            {
+                _loopFrom = status;
+                return;
+            }
 
-            _sent += status.Loop.SlotsSent;
-            _dropped += status.Loop.SlotsDropped;
-            _replies += status.Loop.RepliesReceived;
-            if (status.Loop.LateMaxMicroseconds > _lateMaxMicroseconds) _lateMaxMicroseconds = status.Loop.LateMaxMicroseconds;
-
-            double seconds = (status.At.Nanoseconds - _windowStartNanoseconds) / 1e9;
+            double seconds = (status.At.Nanoseconds - _loopFrom.At.Nanoseconds) / 1e9;
             if (seconds < 1) return;
 
-            _loopLine = $"loop: {_sent / seconds:F0} sent/s, {_replies / seconds:F0} replies/s, {_dropped} slots dropped, " +
-                        $"latest send {_lateMaxMicroseconds:F0} us after its slot";
-            _windowStartNanoseconds = status.At.Nanoseconds;
-            _sent = _dropped = _replies = 0;
-            _lateMaxMicroseconds = 0;
+            long sent = status.Loop.SlotsSent - _loopFrom.Loop.SlotsSent;
+            long replies = status.Loop.RepliesReceived - _loopFrom.Loop.RepliesReceived;
+            long dropped = status.Loop.SlotsDropped - _loopFrom.Loop.SlotsDropped;
+
+            _loopLine = $"loop: {sent / seconds:F0} sent/s, {replies / seconds:F0} replies/s, {dropped} slots dropped, " +
+                        $"latest send {status.Loop.LateMaxMicroseconds:F0} us after its slot";
+            _loopFrom = status;
         }
 
         private void Note(string line)

@@ -10,20 +10,6 @@ using Simph.Moog;
 
 namespace Simph.Motion
 {
-    /// <summary>One pose the MBC reported, with when it arrived.</summary>
-    public readonly struct PoseSample
-    {
-        public PoseSample(Timestamp received, Pose6 pose)
-        {
-            Received = received;
-            Pose = pose;
-        }
-
-        public Timestamp Received { get; }
-        public Pose6 Pose { get; }
-    }
-
-
     /// <summary>
     /// After every movement: what the platform did, from the pose in the MBC's
     /// replies, and how far that was from what the platform model predicted for
@@ -44,7 +30,7 @@ namespace Simph.Motion
             var movement = finished.Movement;
 
             if (!finished.Began)
-                return NotMeasured(movement.Id);
+                return NotMeasured(finished);
 
             var seconds = new List<double>();
             var poses = new List<Pose6>();
@@ -59,11 +45,11 @@ namespace Simph.Motion
             }
 
             if (poses.Count < 100)
-                return NotMeasured(movement.Id, finished.Completed);
+                return NotMeasured(finished);
 
             var measured = MovementReport.Measure($"movement {movement.Id}", movement.Plan, seconds, poses);
 
-            return new MovementDoneReport(movement.Id, finished.Completed,
+            return new MovementDoneReport(movement.Id, finished.Completed, finished.Stopped, finished.EndPose,
                 measured.PlatformMilliseconds[1], measured.PlatformMilliseconds[2], measured.PlatformMilliseconds[3],
                 measured.BendMillimetres, measured.EndErrorMillimetres,
                 ModelRmsMillimetres(movement, model, seconds, poses));
@@ -98,7 +84,8 @@ namespace Simph.Motion
             return count == 0 ? double.NaN : 1000.0 * Math.Sqrt(sum / count);
         }
 
-        private static MovementDoneReport NotMeasured(int id, bool completed = false) =>
-            new MovementDoneReport(id, completed, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN);
+        private static MovementDoneReport NotMeasured(FinishedMovement finished) =>
+            new MovementDoneReport(finished.Movement.Id, finished.Completed, finished.Stopped, finished.EndPose,
+                double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN);
     }
 }

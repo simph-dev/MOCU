@@ -10,34 +10,6 @@ using Simph.MotionLink;
 
 namespace Simph.Motion
 {
-    /// <summary>Something from another thread for the loop to act on: the client, the return preparer, a shutdown.</summary>
-    public sealed class Inbound
-    {
-        public enum Kind { Connected, Disconnected, Request, Offer, Return, ReturnRefused, Shutdown }
-
-        private Inbound(Kind what, Message? request = null, PreparedMovement? movement = null, string? reason = null)
-        {
-            What = what;
-            Request = request;
-            Movement = movement;
-            Reason = reason;
-        }
-
-        public Kind What { get; }
-        public Message? Request { get; }
-        public PreparedMovement? Movement { get; }
-        public string? Reason { get; }
-
-        public static Inbound Connected() => new Inbound(Kind.Connected);
-        public static Inbound Disconnected() => new Inbound(Kind.Disconnected);
-        public static Inbound For(Message request) => new Inbound(Kind.Request, request: request);
-        public static Inbound For(PreparedMovement movement) => new Inbound(Kind.Offer, movement: movement);
-        public static Inbound ForReturn(PreparedMovement movement) => new Inbound(Kind.Return, movement: movement);
-        public static Inbound ReturnNotPrepared(string reason) => new Inbound(Kind.ReturnRefused, reason: reason);
-        public static Inbound Shutdown() => new Inbound(Kind.Shutdown);
-    }
-
-
     /// <summary>
     /// The daemon's end of the TCP link: one client at a time, on loopback only.
     /// A second client is told why and closed; two programs steering one platform
@@ -46,9 +18,10 @@ namespace Simph.Motion
     /// loop sees requests in the order the client sent them.
     ///
     /// Threads: one accepts, one reads the connected client, one writes to it. A
-    /// client's own trouble (a broken connection, bytes that do not parse) ends that
-    /// connection; anything that breaks the listener itself goes to the daemon
-    /// through <c>failed</c>.
+    /// client's own trouble (a broken connection, bytes that do not parse, an error
+    /// while one incoming connection is set up) ends that connection only; the
+    /// daemon goes on and waits for the client as for any lost one. Only what
+    /// breaks the listener itself goes to the daemon through <c>failed</c>.
     /// </summary>
     public sealed class ClientListener : IDisposable
     {
@@ -62,8 +35,16 @@ namespace Simph.Motion
         private readonly Thread _writer;
         private readonly object _clientLock = new object();
         private readonly HelloMessage _hello;
+        private readonly RigReport _rig;
 
-        private TcpClient? _client;
+        private readonly object _statusLock = new object();
+
+        private ClientConnection? _client;
+
+        // The latest status not yet written, or null. While one waits, a newer one
+        // takes its place instead of queueing behind it: a client that connects and
+        // never reads costs the daemon one status, not 100 more every second.
+        private StatusReport? _waitingStatus;
 
         // Which connection a queued message was meant for: one queued for a client
         // that has gone is not handed to the next one.
@@ -71,10 +52,14 @@ namespace Simph.Motion
         private volatile bool _stopping;
 
         /// <param name="machine">What the daemon drives, for its Hello: "simulated MBC" or the platform.</param>
+        /// <param name="simulated">For its Hello: the daemon drives the simulated MBC.</param>
+        /// <param name="rig">Sent to each client after the Hello.</param>
         public ClientListener(int port, MovementPreparer preparer, Action<Inbound> deliver, Action<string> log,
-            Action<string, Exception> failed, string machine)
+            Action<string, Exception> failed, string machine, bool simulated, RigReport rig)
         {
-            _hello = new HelloMessage(MessageJson.Protocol, "Simph.Motion", MessageJson.BuildOf(typeof(ClientListener)), machine);
+            _hello = new HelloMessage(MessageJson.Protocol, "Simph.Motion", MessageJson.BuildOf(typeof(ClientListener)),
+                machine, simulated);
+            _rig = rig ?? throw new ArgumentNullException(nameof(rig));
             _preparer = preparer ?? throw new ArgumentNullException(nameof(preparer));
             _deliver = deliver ?? throw new ArgumentNullException(nameof(deliver));
             _log = log ?? (_ => { });
@@ -92,8 +77,31 @@ namespace Simph.Motion
 
         public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
-        /// <summary>Queues a message for the client connected now; dropped when none is, or after Dispose.</summary>
+        /// <summary>
+        /// Queues a message for the client connected now; dropped when none is, or
+        /// after Dispose. A status is kept as the latest only: one sent while the
+        /// previous still waits replaces it in its place in the queue.
+        /// </summary>
         public void Send(Message message)
+        {
+            if (message is StatusReport status)
+            {
+                bool oneWaits;
+                lock (_statusLock)
+                {
+                    oneWaits = _waitingStatus != null;
+                    _waitingStatus = status;
+                }
+
+                // An empty item stands for "the latest status", taken as it is written.
+                if (!oneWaits) Enqueue(null);
+                return;
+            }
+
+            Enqueue(message);
+        }
+
+        private void Enqueue(Message? message)
         {
             try
             {
@@ -102,6 +110,16 @@ namespace Simph.Motion
             catch (InvalidOperationException)
             {
                 // Disposed: the daemon is shutting down.
+            }
+        }
+
+        private StatusReport? TakeWaitingStatus()
+        {
+            lock (_statusLock)
+            {
+                var status = _waitingStatus;
+                _waitingStatus = null;
+                return status;
             }
         }
 
@@ -126,36 +144,23 @@ namespace Simph.Motion
                         return;
                     }
 
-                    incoming.NoDelay = true;
-
-                    // Hello goes out here, before the connection becomes the client's:
-                    // the writer thread writes only to the client's, so no two threads
-                    // ever write to one stream. Only this thread sets the client, so
-                    // between the look and the setting it can only have gone.
-                    bool busy;
-                    lock (_clientLock) busy = _client != null;
-
-                    TryWrite(incoming.GetStream(), _hello);
-
-                    if (busy)
+                    try
                     {
-                        TryWrite(incoming.GetStream(), new RefusedReply(MessageType.Hello, 0,
-                            "another client is connected; the daemon takes one at a time"));
-                        incoming.Close();
-                        _log("refused a second client");
-                        continue;
+                        TakeOn(incoming);
                     }
-
-                    lock (_clientLock)
+                    catch (Exception failed)
                     {
-                        _client = incoming;
-                        _connection++;
+                        // One connection that could not be set up (it died during
+                        // the handshake, say) is that connection's trouble, not the
+                        // listener's: close it and go on accepting.
+                        lock (_clientLock)
+                        {
+                            if (_client?.Client == incoming) _client = null;
+                        }
+
+                        Close(incoming);
+                        _log($"an incoming connection could not be taken on and was closed: {failed.GetType().Name}: {failed.Message}");
                     }
-
-                    _log($"client connected from {incoming.Client.RemoteEndPoint}");
-
-                    var reader = new Thread(() => Read(incoming)) { IsBackground = true, Name = "motion-read" };
-                    reader.Start();
                 }
             }
             catch (Exception failed)
@@ -164,14 +169,56 @@ namespace Simph.Motion
             }
         }
 
-        private void Read(TcpClient client)
+        private void TakeOn(TcpClient incoming)
+        {
+            incoming.NoDelay = true;
+
+            // The stream is taken once, here: a TcpClient asked for its stream after
+            // the peer has reset it throws, and that must never happen in the writer.
+            var connection = new ClientConnection(incoming, incoming.GetStream());
+
+            // Hello and Rig go out here, before the connection becomes the client's:
+            // the writer thread writes only to the client's, so no two threads ever
+            // write to one stream. Only this thread sets the client, so between the
+            // look and the setting it can only have gone.
+            bool busy;
+            lock (_clientLock) busy = _client != null;
+
+            TryWrite(connection.Stream, _hello);
+
+            if (busy)
+            {
+                TryWrite(connection.Stream, new RefusedReply(MessageType.Hello, 0,
+                    "another client is connected; the daemon takes one at a time"));
+                Close(incoming);
+                _log("refused a second client");
+                return;
+            }
+
+            TryWrite(connection.Stream, _rig);
+
+            string from = incoming.Client.RemoteEndPoint?.ToString() ?? "an unknown address";
+
+            lock (_clientLock)
+            {
+                _client = connection;
+                _connection++;
+            }
+
+            _log($"client connected from {from}");
+
+            var reader = new Thread(() => Read(connection)) { IsBackground = true, Name = "motion-read" };
+            reader.Start();
+        }
+
+        private void Read(ClientConnection client)
         {
             string reason = "client closed the connection";
             bool introduced = false;
 
             try
             {
-                var reader = new FrameReader(client.GetStream());
+                var reader = new FrameReader(client.Stream);
 
                 while (!_stopping)
                 {
@@ -238,7 +285,7 @@ namespace Simph.Motion
                 if (_client == client) _client = null;
             }
 
-            client.Close();
+            Close(client.Client);
         }
 
         private void Prepare(PrepareRequest prepare)
@@ -275,14 +322,18 @@ namespace Simph.Motion
         {
             foreach (var item in _outgoing.GetConsumingEnumerable())
             {
-                TcpClient? client;
+                // The waiting status is taken even when it is not written, so that the
+                // next one queues its place again.
+                var message = item.Message ?? TakeWaitingStatus();
+
+                ClientConnection? client;
                 lock (_clientLock) client = item.Connection == _connection ? _client : null;
 
-                if (client == null) continue;
+                if (client == null || message == null) continue;
 
                 try
                 {
-                    TryWrite(client.GetStream(), item.Message);
+                    TryWrite(client.Stream, message);
                 }
                 catch (Exception failed)
                 {
@@ -295,14 +346,16 @@ namespace Simph.Motion
 
         private readonly struct Outgoing
         {
-            public Outgoing(int connection, Message message)
+            public Outgoing(int connection, Message? message)
             {
                 Connection = connection;
                 Message = message;
             }
 
             public int Connection { get; }
-            public Message Message { get; }
+
+            /// <summary>Null for the waiting status.</summary>
+            public Message? Message { get; }
         }
 
         private static void TryWrite(Stream stream, Message message)
@@ -318,6 +371,23 @@ namespace Simph.Motion
             catch (ObjectDisposedException)
             {
             }
+            catch (InvalidOperationException)
+            {
+                // A socket the peer has reset says it is not connected; also the
+                // reader's to report.
+            }
+        }
+
+        private static void Close(TcpClient client)
+        {
+            try
+            {
+                client.Close();
+            }
+            catch (Exception)
+            {
+                // Closing is the last thing done with it; nothing to do if it fails.
+            }
         }
 
         public void Dispose()
@@ -328,12 +398,25 @@ namespace Simph.Motion
 
             lock (_clientLock)
             {
-                _client?.Close();
+                if (_client != null) Close(_client.Client);
                 _client = null;
             }
 
             _acceptor.Join(TimeSpan.FromSeconds(1));
             _writer.Join(TimeSpan.FromSeconds(1));
+        }
+
+        /// <summary>A connected client and its stream, taken once when the connection was accepted.</summary>
+        private sealed class ClientConnection
+        {
+            public ClientConnection(TcpClient client, NetworkStream stream)
+            {
+                Client = client;
+                Stream = stream;
+            }
+
+            public TcpClient Client { get; }
+            public NetworkStream Stream { get; }
         }
     }
 }

@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 
 using Simph.Core.Geometry;
 using Simph.Core.Motion;
+using Simph.Core.Motion.Limits;
+using Simph.Core.Platform;
 using Simph.Core.Time;
 
 namespace Simph.Core.MotionProtocol
@@ -34,7 +37,14 @@ namespace Simph.Core.MotionProtocol
         Parking = 5,
 
         /// <summary>The MBC reports a fault and parks by itself, until it is Ready again.</summary>
-        Fault = 6
+        Fault = 6,
+
+        /// <summary>
+        /// A park has not ended in 60 s (the MBC gives itself 40): the platform may
+        /// still be up, and the operator should check the MBC. The daemon goes on
+        /// asking it to park while it reports itself up, and is Ready once it is.
+        /// </summary>
+        NotParked = 7
     }
 
 
@@ -55,7 +65,12 @@ namespace Simph.Core.MotionProtocol
         Prepared = 102,
         Started = 103,
         Refused = 104,
-        MovementDone = 105
+        MovementDone = 105,
+
+        /// <summary>The daemon's second message on a new connection, after its Hello.</summary>
+        Rig = 106,
+
+        Dropped = 107
     }
 
 
@@ -67,19 +82,20 @@ namespace Simph.Core.MotionProtocol
 
 
     /// <summary>
-    /// The first message each side sends on a new connection. The daemon is built
-    /// apart from Unity and outlives it, so the two may be of different versions;
-    /// a side that finds another protocol says why and closes, rather than misread
-    /// what follows.
+    /// The first message each side sends on a new connection; the daemon speaks
+    /// first. The daemon is built apart from Unity and outlives it, so the two may
+    /// be of different versions; a side that finds another protocol says why and
+    /// closes, rather than misread what follows.
     /// </summary>
     public sealed class HelloMessage : Message
     {
-        public HelloMessage(int protocol, string program, string build, string machine = "")
+        public HelloMessage(int protocol, string program, string build, string machine = "", bool simulated = false)
         {
             Protocol = protocol;
             Program = program ?? string.Empty;
             Build = build ?? string.Empty;
             Machine = machine ?? string.Empty;
+            Simulated = simulated;
         }
 
         /// <summary>Goes up whenever a message changes in a way the other side would misread.</summary>
@@ -98,7 +114,81 @@ namespace Simph.Core.MotionProtocol
         /// </summary>
         public string Machine { get; }
 
+        /// <summary>
+        /// From the daemon: true when it drives the simulated MBC, false when it drives
+        /// the platform. A client that asked for one and finds the other closes before
+        /// it says Hello, so the daemon never counts it as connected (Fable's S6,
+        /// decision 7 of 2026-12-07). False from a client.
+        /// </summary>
+        public bool Simulated { get; }
+
         public override MessageType Type => MessageType.Hello;
+    }
+
+
+    /// <summary>
+    /// What the daemon's platform is, sent once right after the daemon's Hello. The
+    /// numbers stay in one place, the daemon's rig-setup.json and calibrations, and
+    /// the experiment engine gets them from here: to check a session's movements
+    /// against the same limits and model before it starts (architecture D9, D14),
+    /// and to name the daemon's run in its session record (D15).
+    /// </summary>
+    public sealed class RigReport : Message
+    {
+        public RigReport(string name, Pose6 neutral, MotionEnvelope envelope, PlatformModel model,
+            IReadOnlyList<RigCalibration> calibrations, string runFolder, Timestamp origin)
+        {
+            Name = name ?? string.Empty;
+            Neutral = neutral;
+            Envelope = envelope ?? throw new ArgumentNullException(nameof(envelope));
+            Model = model ?? throw new ArgumentNullException(nameof(model));
+            Calibrations = calibrations ?? Array.Empty<RigCalibration>();
+            RunFolder = runFolder ?? string.Empty;
+            Origin = origin;
+        }
+
+        /// <summary>The platform's name in the setup, such as "Moog MB-E-6DOF/12/1000".</summary>
+        public string Name { get; }
+
+        /// <summary>Where the experiments park the platform between movements; Engage rises to it.</summary>
+        public Pose6 Neutral { get; }
+
+        /// <summary>What the lab allows: a movement outside it is refused.</summary>
+        public MotionEnvelope Envelope { get; }
+
+        /// <summary>How the platform answers a command: the MBC's filter, the drive, the legs.</summary>
+        public PlatformModel Model { get; }
+
+        /// <summary>The measured calibrations the model and the limits are built from.</summary>
+        public IReadOnlyList<RigCalibration> Calibrations { get; }
+
+        /// <summary>The daemon's folder for this run: run.json, events.log and the telemetry.</summary>
+        public string RunFolder { get; }
+
+        /// <summary>The zero of every time in the run's files, on the clock both processes share.</summary>
+        public Timestamp Origin { get; }
+
+        public override MessageType Type => MessageType.Rig;
+    }
+
+
+    /// <summary>One calibration in use: which kind, which file, and the file's hash, to tell an edited copy from the one committed.</summary>
+    public sealed class RigCalibration
+    {
+        public RigCalibration(string kind, string id, string contentSha256)
+        {
+            Kind = kind ?? string.Empty;
+            Id = id ?? string.Empty;
+            ContentSha256 = contentSha256 ?? string.Empty;
+        }
+
+        /// <summary>"drive", "legs"...</summary>
+        public string Kind { get; }
+
+        /// <summary>The calibration's name, also its file's, such as "2026-11-25-drive".</summary>
+        public string Id { get; }
+
+        public string ContentSha256 { get; }
     }
 
 
@@ -110,16 +200,16 @@ namespace Simph.Core.MotionProtocol
         public override MessageType Type => MessageType.Engage;
     }
 
-    /// <summary>Go home. A movement under way finishes first.</summary>
+    /// <summary>Go home. A movement under way is braked to rest in 1-3 s first, or finishes if that is sooner.</summary>
     public sealed class ParkRequest : Message
     {
         public override MessageType Type => MessageType.Park;
     }
 
     /// <summary>
-    /// Stop moving: a movement under way finishes and the platform holds where it
-    /// ended; a started movement whose T0 has not come is cancelled, and so is a
-    /// prepared one.
+    /// Stop moving: a movement under way is braked to rest in 1-3 s on its own line
+    /// (or finishes, if that is sooner) and the platform holds where it stopped; a
+    /// started movement whose T0 has not come is cancelled, and so is a prepared one.
     /// </summary>
     public sealed class StopRequest : Message
     {
@@ -202,12 +292,14 @@ namespace Simph.Core.MotionProtocol
     // ------------------------------------------------------------------- replies
 
     /// <summary>
-    /// How the daemon's loop went between two status reports: what the live
-    /// dashboard shows as packets per second and lateness.
+    /// The daemon's loop since it began, for the live dashboard, which takes packets
+    /// per second from two statuses' counts and times. Totals rather than counts
+    /// since the previous status, because a client keeps only the latest status: a
+    /// status it never saw takes nothing with it.
     /// </summary>
     public readonly struct LoopCounts
     {
-        public LoopCounts(int slotsSent, int slotsDropped, int repliesReceived, double lateMaxMicroseconds)
+        public LoopCounts(long slotsSent, long slotsDropped, long repliesReceived, double lateMaxMicroseconds)
         {
             SlotsSent = slotsSent;
             SlotsDropped = slotsDropped;
@@ -215,23 +307,26 @@ namespace Simph.Core.MotionProtocol
             LateMaxMicroseconds = lateMaxMicroseconds;
         }
 
-        /// <summary>Commands sent to the MBC, one per slot of 1 ms.</summary>
-        public int SlotsSent { get; }
+        /// <summary>Commands sent to the MBC since the daemon began, one per slot of 1 ms.</summary>
+        public long SlotsSent { get; }
 
-        /// <summary>Slots skipped because the loop woke too late for them.</summary>
-        public int SlotsDropped { get; }
+        /// <summary>Slots skipped since the daemon began, because the loop woke too late for them.</summary>
+        public long SlotsDropped { get; }
 
-        /// <summary>Status responses that came back from the MBC.</summary>
-        public int RepliesReceived { get; }
+        /// <summary>Status responses that came back from the MBC since the daemon began.</summary>
+        public long RepliesReceived { get; }
 
-        /// <summary>The latest a command left after its slot was due.</summary>
+        /// <summary>The latest a command left after its slot was due, over the loop's last whole second.</summary>
         public double LateMaxMicroseconds { get; }
     }
 
     /// <summary>
     /// The daemon's state, sent on every change, every 10 ms while the platform may
     /// be up and every 100 ms while it is down. It doubles as the daemon's heartbeat
-    /// and is what Unity draws the platform from.
+    /// and is what Unity draws the platform from. Both ends keep only the latest:
+    /// the daemon never queues a second status behind one not yet written, and the
+    /// client keeps it apart from the replies, so a reader that pauses (the Editor
+    /// paused, a slow frame) finds the present, not a backlog.
     /// </summary>
     public sealed class StatusReport : Message
     {
@@ -285,7 +380,7 @@ namespace Simph.Core.MotionProtocol
         /// <summary>The slot this report was made in, on the clock both processes share.</summary>
         public Timestamp At { get; }
 
-        /// <summary>The loop since the previous report.</summary>
+        /// <summary>The loop since the daemon began.</summary>
         public LoopCounts Loop { get; }
 
         /// <summary>
@@ -300,9 +395,20 @@ namespace Simph.Core.MotionProtocol
     /// <summary>The movement was compensated and checked and waits for Start.</summary>
     public sealed class PreparedReply : Message
     {
-        public PreparedReply(int movementId) => MovementId = movementId;
+        public PreparedReply(int movementId, string warnings = "")
+        {
+            MovementId = movementId;
+            Warnings = warnings ?? string.Empty;
+        }
 
         public int MovementId { get; }
+
+        /// <summary>
+        /// The checks' warnings, separated by "; ": the movement is allowed, but
+        /// within a fifth of a limit, where the MBC may not keep the shape asked for.
+        /// Empty when there are none.
+        /// </summary>
+        public string Warnings { get; }
 
         public override MessageType Type => MessageType.Prepared;
     }
@@ -343,6 +449,26 @@ namespace Simph.Core.MotionProtocol
     }
 
     /// <summary>
+    /// A prepared movement was dropped before it started, and why: Stop, Park, a
+    /// newer Prepare, a fault, a lost client. Every prepared movement ends in
+    /// Started or Dropped. One dropped because the client's connection closed is
+    /// told to the next client that connects (decision 9 of 2026-12-07).
+    /// </summary>
+    public sealed class DroppedReply : Message
+    {
+        public DroppedReply(int movementId, string reason)
+        {
+            MovementId = movementId;
+            Reason = reason ?? string.Empty;
+        }
+
+        public int MovementId { get; }
+        public string Reason { get; }
+
+        public override MessageType Type => MessageType.Dropped;
+    }
+
+    /// <summary>
     /// A movement is over, with what the platform did, measured from the pose in
     /// the MBC's replies: when it covered 10, 50 and 90% of the way (from T0, to
     /// set against the plan's own), how far it strayed from the straight line,
@@ -351,12 +477,14 @@ namespace Simph.Core.MotionProtocol
     /// </summary>
     public sealed class MovementDoneReport : Message
     {
-        public MovementDoneReport(int movementId, bool completed,
+        public MovementDoneReport(int movementId, bool completed, bool stopped, Pose6 endPose,
             double platform10Milliseconds, double platform50Milliseconds, double platform90Milliseconds,
             double bendMillimetres, double endErrorMillimetres, double modelRmsMillimetres)
         {
             MovementId = movementId;
             Completed = completed;
+            Stopped = stopped;
+            EndPose = endPose;
             Platform10Milliseconds = platform10Milliseconds;
             Platform50Milliseconds = platform50Milliseconds;
             Platform90Milliseconds = platform90Milliseconds;
@@ -367,8 +495,14 @@ namespace Simph.Core.MotionProtocol
 
         public int MovementId { get; }
 
-        /// <summary>False when the movement was cut short by a fault or a lost MBC.</summary>
+        /// <summary>The whole movement as asked for was sent: false when it was stopped, cut short by a fault or a lost MBC, or cancelled before T0.</summary>
         public bool Completed { get; }
+
+        /// <summary>It was braked to a stop before its end, on Stop, Park or a lost client; it ended at <see cref="EndPose"/>.</summary>
+        public bool Stopped { get; }
+
+        /// <summary>The pose last commanded for the movement: its end point, where the brake stopped it, or where it was cut short.</summary>
+        public Pose6 EndPose { get; }
 
         public double Platform10Milliseconds { get; }
         public double Platform50Milliseconds { get; }

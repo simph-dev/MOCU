@@ -28,14 +28,17 @@ namespace Simph.Core.MotionProtocol
 
             [ServiceState.Holding] = new HashSet<MessageType> { MessageType.Prepare, MessageType.Start, MessageType.Stop, MessageType.Park },
 
-            // Stop and Park let the movement under way finish; one whose T0 has not
-            // come is cancelled.
+            // Stop and Park brake the movement under way, or let it finish if that is
+            // sooner; one whose T0 has not come is cancelled.
             [ServiceState.Moving] = new HashSet<MessageType> { MessageType.Prepare, MessageType.Stop, MessageType.Park },
 
             // A park is not stopped half way, and the MBC's own park after a fault
-            // is not interfered with.
+            // is not interfered with. A park that did not end is still a park: the
+            // daemon goes on asking for it, and nothing else is taken until the MBC
+            // is Ready.
             [ServiceState.Parking] = new HashSet<MessageType>(),
-            [ServiceState.Fault] = new HashSet<MessageType>()
+            [ServiceState.Fault] = new HashSet<MessageType>(),
+            [ServiceState.NotParked] = new HashSet<MessageType>()
         };
 
         public static bool Accepts(ServiceState state, MessageType request)
@@ -54,6 +57,7 @@ namespace Simph.Core.MotionProtocol
                 case ServiceState.NoMachine: return $"{request} is not taken while the MBC is silent";
                 case ServiceState.Parking: return $"{request} is not taken while parking";
                 case ServiceState.Fault: return $"{request} is not taken while the MBC is in a fault; wait for Ready";
+                case ServiceState.NotParked: return $"{request} is not taken: the platform did not park; check the MBC";
                 default: return $"{request} is not taken while {state}";
             }
         }

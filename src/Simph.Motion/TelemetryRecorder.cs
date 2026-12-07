@@ -72,8 +72,6 @@ namespace Simph.Motion
             _thread.Start();
         }
 
-        public long SentRows { get; private set; }
-        public long ReceivedRows { get; private set; }
 
         /// <summary>Why the files stopped being written, or null while they are.</summary>
         public string? Problem => _problem;
@@ -96,6 +94,48 @@ namespace Simph.Motion
         }
 
         private void Drain()
+        {
+            try
+            {
+                DrainAndWrite();
+            }
+            catch (Exception failed)
+            {
+                // Past Guarded: a fault of this class rather than of the disk. Writing
+                // stops; the queues are still emptied, so memory does not grow, and the
+                // poses for the movement check are still kept.
+                _problem ??= $"{failed.GetType().Name}: {failed.Message}";
+                CloseQuietly(_sentFile);
+                CloseQuietly(_receivedFile);
+                _sentCsv = null;
+                _receivedCsv = null;
+                _sentFile = null;
+                _receivedFile = null;
+                KeepEmptying();
+            }
+        }
+
+        private void KeepEmptying()
+        {
+            while (true)
+            {
+                bool stopping = _stopping;
+
+                try
+                {
+                    TakeQueues();
+                }
+                catch (Exception)
+                {
+                    // Already reported; nothing is written any more.
+                }
+
+                if (stopping) return;
+                Thread.Sleep(DrainEvery);
+            }
+        }
+
+        private void DrainAndWrite()
         {
             if (EnoughFreeSpace()) Guarded(Open);
             var lastFlush = _clock.Now;
@@ -139,8 +179,7 @@ namespace Simph.Motion
                 var root = Path.GetPathRoot(Path.GetFullPath(_folder));
                 freeGigabytes = new DriveInfo(root!).AvailableFreeSpace / 1e9;
             }
-            catch (Exception failed) when (failed is IOException || failed is ArgumentException ||
-                                           failed is UnauthorizedAccessException)
+            catch (Exception)
             {
                 // A drive that cannot be asked (a network share): write, and let a
                 // full disk show as a failed write.
@@ -160,7 +199,6 @@ namespace Simph.Motion
             {
                 if (_sentCsv == null) continue;
                 _sentCsv.Write(sent);
-                SentRows++;
             }
 
             while (_link.Received.TryDequeue(out var received))
@@ -170,7 +208,6 @@ namespace Simph.Motion
 
                 if (_receivedCsv == null) continue;
                 _receivedCsv.Write(received);
-                ReceivedRows++;
             }
         }
 
