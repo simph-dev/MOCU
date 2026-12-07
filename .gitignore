@@ -104,6 +104,14 @@ tests/**/bin/
 # regenerates for Assembly-CSharp.
 !Simph.sln
 
+# Unity writes the IDE's project files into its project root and rewrites them
+# whenever scripts, packages or the Editor version change (Preferences > External
+# Tools > Regenerate project files makes them anew). They hold this machine's
+# install paths and are not source. Only this project: the hand-written .csproj
+# under src/, tests/ and the v1 daemons stay tracked.
+MOCU-RealisticGraphicsRelated/*.csproj
+MOCU-RealisticGraphicsRelated/*.slnx
+
 # Moog's own manuals and photographs of the machine. Kept in the working tree
 # so the documentation sits next to the code that implements it, but never
 # committed: these are the vendor's documents and ours only to use.
