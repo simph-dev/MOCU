@@ -7,6 +7,7 @@ using Simph.Core.Platform;
 using Simph.Core.Time;
 
 using Simph.Moog;
+using Simph.Moog.Protocol;
 
 namespace Simph.Motion
 {
@@ -18,14 +19,44 @@ namespace Simph.Motion
     /// </summary>
     public static class MovementCheck
     {
-        /// <summary>Replies this long after the table still belong to the movement: the drives' slow tail.</summary>
+        /// <summary>
+        /// Replies this long after the table still belong to the movement, the drives'
+        /// slow tail, unless the commands leave its end sooner (<see cref="HeldUntil"/>).
+        /// </summary>
         public static readonly TimeSpan Tail = TimeSpan.FromMilliseconds(500);
 
         /// <summary>Commands of the start pose run through the model first, so it starts from rest there.</summary>
         private const int LeadInFrames = 500;
 
+        /// <summary>Metres and radians: a command this close to the end pose still holds it.</summary>
+        private const double HeldWithin = 1e-6;
+
+        /// <summary>
+        /// Until when the commands held the movement's end: the end of its tail, or
+        /// sooner the first command that moved the platform elsewhere or parked it.
+        /// On the platform (2026-12-10) a park after a brake began its return to
+        /// neutral 40 ms after the brake's table ended; measured over the whole tail,
+        /// the return's start made 3.74 mm of end error out of a brake that ended
+        /// within 0.02 mm.
+        /// </summary>
+        public static Timestamp HeldUntil(FinishedMovement finished, IReadOnlyList<SentRecord> commands)
+        {
+            var until = finished.Ended + Tail;
+
+            foreach (var command in commands)
+            {
+                if (command.Due <= finished.Ended || command.Due >= until) continue;
+
+                if (command.Command == MotionCommand.Disengage || !Held(command.Pose, finished.EndPose))
+                    until = command.Due;
+            }
+
+            return until;
+        }
+
+        /// <param name="heldUntil">From <see cref="HeldUntil"/>: replies after it belong to what came next.</param>
         public static MovementDoneReport Report(FinishedMovement finished, PlatformModel model,
-            IReadOnlyList<PoseSample> replies)
+            IReadOnlyList<PoseSample> replies, Timestamp heldUntil)
         {
             var movement = finished.Movement;
 
@@ -34,11 +65,10 @@ namespace Simph.Motion
 
             var seconds = new List<double>();
             var poses = new List<Pose6>();
-            var end = finished.Ended + Tail;
 
             foreach (var reply in replies)
             {
-                if (reply.Received < finished.T0 || reply.Received > end) continue;
+                if (reply.Received < finished.T0 || reply.Received > heldUntil) continue;
 
                 seconds.Add((reply.Received - finished.T0).TotalSeconds);
                 poses.Add(reply.Pose);
@@ -82,6 +112,16 @@ namespace Simph.Motion
             }
 
             return count == 0 ? double.NaN : 1000.0 * Math.Sqrt(sum / count);
+        }
+
+        private static bool Held(Pose6 commanded, Pose6 end)
+        {
+            foreach (var axis in Axes.All)
+            {
+                if (Math.Abs(commanded[axis] - end[axis]) > HeldWithin) return false;
+            }
+
+            return true;
         }
 
         private static MovementDoneReport NotMeasured(FinishedMovement finished) =>

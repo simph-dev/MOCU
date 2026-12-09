@@ -137,6 +137,10 @@ by it, and the control panel can grey out its buttons by it. After every movemen
 daemon sends `MovementDone`: whether it was completed or stopped, the pose it ended at,
 when the platform covered 10, 50 and 90% of the way, its bend off the straight line, its
 end error, and how far the reported pose was from the platform model's prediction.
+They come from the MBC's replies from T0 to 500 ms after the movement's table, or to the
+first command that moves the platform elsewhere or parks it, if that is sooner: a park's
+return to neutral once began 40 ms after a brake ended, and measured as part of the
+brake it made 3.74 mm of end error (2026-12-10).
 
 ### Stopping a movement under way
 

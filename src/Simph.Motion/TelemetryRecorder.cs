@@ -14,7 +14,8 @@ namespace Simph.Motion
     /// Takes every packet the link records off its queues and writes all of them to
     /// sent.csv.gz and received.csv.gz, in the probe's format, from the daemon's start
     /// to its end: the developer wants the whole run on disk, parked or not
-    /// (2026-12-01). Also keeps the last minute of reported poses for the movement check.
+    /// (2026-12-01). Also keeps the last minute of reported poses and the last seconds
+    /// of commands for the movement check.
     ///
     /// The loop never waits for the disk. It puts each packet in the link's queue in
     /// memory; this thread takes the queue every 20 ms and compresses what it holds;
@@ -32,6 +33,9 @@ namespace Simph.Motion
     public sealed class TelemetryRecorder : IDisposable
     {
         private static readonly TimeSpan KeepPoses = TimeSpan.FromSeconds(60);
+
+        // The check reads only the commands of a movement's tail, about 0.6 s after it ends.
+        private static readonly TimeSpan KeepCommands = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan FlushEvery = TimeSpan.FromSeconds(1);
         private static readonly TimeSpan DrainEvery = TimeSpan.FromMilliseconds(20);
 
@@ -48,7 +52,8 @@ namespace Simph.Motion
         private readonly double _stopBelowFreeGigabytes;
         private readonly Thread _thread;
         private readonly Queue<PoseSample> _poses = new Queue<PoseSample>();
-        private readonly object _posesLock = new object();
+        private readonly Queue<SentRecord> _commands = new Queue<SentRecord>();
+        private readonly object _keptLock = new object();
 
         private volatile bool _stopping;
         private volatile string? _problem;
@@ -81,12 +86,29 @@ namespace Simph.Motion
         {
             var found = new List<PoseSample>();
 
-            lock (_posesLock)
+            lock (_keptLock)
             {
                 foreach (var sample in _poses)
                 {
                     if (sample.Received >= from && sample.Received <= to)
                         found.Add(sample);
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>The commands that were due between the two times.</summary>
+        public List<SentRecord> Commands(Timestamp from, Timestamp to)
+        {
+            var found = new List<SentRecord>();
+
+            lock (_keptLock)
+            {
+                foreach (var command in _commands)
+                {
+                    if (command.Due >= from && command.Due <= to)
+                        found.Add(command);
                 }
             }
 
@@ -197,6 +219,8 @@ namespace Simph.Motion
         {
             while (_link.Sent.TryDequeue(out var sent))
             {
+                Remember(sent);
+
                 if (_sentCsv == null) continue;
                 _sentCsv.Write(sent);
             }
@@ -240,12 +264,23 @@ namespace Simph.Motion
 
         private void Remember(PoseSample sample)
         {
-            lock (_posesLock)
+            lock (_keptLock)
             {
                 _poses.Enqueue(sample);
 
                 while (_poses.Count > 0 && sample.Received - _poses.Peek().Received > KeepPoses)
                     _poses.Dequeue();
+            }
+        }
+
+        private void Remember(SentRecord command)
+        {
+            lock (_keptLock)
+            {
+                _commands.Enqueue(command);
+
+                while (_commands.Count > 0 && command.Due - _commands.Peek().Due > KeepCommands)
+                    _commands.Dequeue();
             }
         }
 

@@ -294,6 +294,37 @@ public class MotionDaemonTests
                                                  e.Value<string>("text")!.Contains("prepared: MotionPlan"));
     }
 
+    /// <summary>
+    /// On the platform 2026-12-10 a park braked a movement and began the return to
+    /// neutral 40 ms after the brake ended; the check measured the brake over the
+    /// whole 500 ms tail, the return's start with it, and reported an end error of
+    /// 3.74 mm for a brake that ended within 0.02 mm. The check stops where the
+    /// commands leave the movement's end.
+    /// </summary>
+    [Fact]
+    public void A_movement_parked_under_way_is_measured_only_until_the_return_to_neutral_begins()
+    {
+        using var bench = new Bench();
+        using var client = bench.Connect();
+        bench.Engage(client);
+
+        var plan = LabSetup.Stimulus(LabSetup.WidestHeadingDegrees, TimeSpan.FromSeconds(5));
+        client.Send(PrepareRequest.For(1, plan));
+        Assert.NotNull(client.WaitFor<PreparedReply>(Wait, r => r.MovementId == 1));
+        client.Send(new StartRequest(1, bench.Clock.Now + TimeSpan.FromMilliseconds(100)));
+        Assert.NotNull(client.WaitFor<StartedReply>(Wait, r => r.MovementId == 1));
+
+        Thread.Sleep(1500);
+        client.Send(new ParkRequest());
+
+        var done = client.WaitFor<MovementDoneReport>(TimeSpan.FromSeconds(10));
+        Assert.NotNull(done);
+        Assert.True(done!.Stopped);
+        Assert.True(done.EndErrorMillimetres < 0.3, $"end error {done.EndErrorMillimetres:F2} mm");
+        Assert.True(done.ModelRmsMillimetres < 0.3, $"model rms {done.ModelRmsMillimetres:F2} mm");
+        Assert.NotNull(client.WaitForState(ServiceState.Ready, TimeSpan.FromSeconds(15)));
+    }
+
     /// <summary>Fable's S10: a movement near a limit leaves its warning in events.log as well as in Prepared.</summary>
     [Fact]
     public void A_warning_of_the_checks_goes_to_the_client_and_to_the_event_log()

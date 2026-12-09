@@ -539,8 +539,10 @@ namespace Simph.Motion
 
                 try
                 {
-                    var poses = _telemetry.Poses(finished.T0, finished.Ended + MovementCheck.Tail);
-                    report = MovementCheck.Report(finished, _options.Setup.Model, poses);
+                    var commands = _telemetry.Commands(finished.Ended, finished.Ended + MovementCheck.Tail);
+                    var heldUntil = MovementCheck.HeldUntil(finished, commands);
+                    var poses = _telemetry.Poses(finished.T0, heldUntil);
+                    report = MovementCheck.Report(finished, _options.Setup.Model, poses, heldUntil);
                 }
                 catch (Exception failed)
                 {
