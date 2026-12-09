@@ -32,8 +32,12 @@ Terminal, nothing in `events.log`, the simulated platform left up (2026-12-01). 
 the first Ctrl+C and wait up to 4 s for it; then the stream drops and the MBC parks by
 itself after its timeout. With the simulated MBC (2026-12-08): parked, the daemon was
 gone 40 ms after the window closed, its exit logged; engaged, the park began and the
-stream dropped at 4.0 s. How far a real park gets in 4 s is still to be measured on the
-platform with an empty chair. `AppRoot` starts it through `DaemonConnection` when a
+stream dropped at 4.0 s. On the platform, chair empty (2026-12-10): engaged at neutral,
+the MBC was parking 2 ms after the window closed, and the platform had come down 213 of
+its 220 mm when the stream dropped at 4.0 s; held 13 cm off neutral, the return to
+neutral took 2.13 s, and the platform had come down 125 mm at 4.0 s. The MBC finished
+both parks by itself and was Ready with no fault a minute later; what it did after the
+stream dropped was not recorded. `AppRoot` starts it through `DaemonConnection` when a
 scene with it plays, and the menu `Simph > Motion daemon` starts it by hand. In the
 Editor both start the Debug build in `build/` (the path Windows Firewall already admits)
 with its logs in the repository's `motion-logs/`.
@@ -148,7 +152,13 @@ movement's own. The movement finishes as planned instead when that is sooner (a 
 stimulus always), when it accelerates harder than those limits at the brake point,
 or when the brake is not ready in time. `events.log` has a line for each brake with
 how long it took to prepare: 43-45 ms for a 2.4 s brake against the fake MBC.
-Not yet measured on the platform.
+
+On the platform, chair empty (2026-12-10): a 6 s movement of 13 cm stopped at 2 s and a
+4 s one parked at 1.2 s. Both brakes took 1 s, were prepared in 72 and 48 ms, and left
+no step in the command where they were spliced in. The platform's peak deceleration in
+them was 0.075 and 0.111 m/s^2 (averaged over 51 ms; the command's was 0.073 and 0.114),
+it stayed within 0.05 mm of the movement's straight line, and after the first brake it
+came to rest 0.05 mm from where the brake ended.
 
 The status goes on every change, every 10 ms while the platform may be up and every
 100 ms while it is down. Besides the state it carries the pose commanded, the pose the
