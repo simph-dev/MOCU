@@ -74,10 +74,10 @@ public class Bootstrap : MonoBehaviour
             //EnsureComponent<FixedUpdateMonitor>(),
 
             // SIDE EXPERIMENTS
-            // The car's experiments: the one the config says (ExperimentChoice).
-            // RaceExperiment is not among them.
-            //EnsureComponent<RaceExperiment.ExperimentHandler>(),
-            EnsureExperimentHandler(),
+            // This branch runs RaceExperiment. The car's experiments need this line
+            // swapped for the next one and the scene's RaceExperiment object off.
+            EnsureComponent<RaceExperiment.ExperimentHandler>(),
+            //EnsureExperimentHandler(),
             EnsureComponent<TemporalSound>(_gameObject_audio),
             //EnsureComponent<MeshisHandler>(),
             //EnsureComponent<TemporalResponseHandler>(),

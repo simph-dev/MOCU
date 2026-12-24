@@ -12,7 +12,7 @@ using UnityEngine.Rendering.HighDefinition;
 
 namespace RaceExperiment
 {
-    public class ExperimentHandler : ManagedMonoBehaviour
+    public class ExperimentHandler : ManagedMonoBehaviour, IHeadCalibration
     {
         private Parameters _parameters;
         private Experiment _experiment;
