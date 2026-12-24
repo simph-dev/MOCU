@@ -117,13 +117,13 @@ public class AudioHandler_new : ManagedMonoBehaviour
                     new AudioClipData() {
                         name = AudioClipName.PingDevice,
                         volume = 100,
-                        fullFilePath = @"C:\Users\Levael\GitHub\MOCU\MOCU-UnityCore\Assets\StreamingAssets\Audio\test.mp3"
+                        fullFilePath = System.IO.Path.Combine(Application.streamingAssetsPath, "Audio", "test.mp3")
                     },
 
                     new AudioClipData() {
                         name = AudioClipName.CorrectAnswer,
                         volume = 85,
-                        fullFilePath = @"C:\Users\Levael\GitHub\MOCU\MOCU-UnityCore\Assets\StreamingAssets\Audio\audioTestSample.mp3"
+                        fullFilePath = System.IO.Path.Combine(Application.streamingAssetsPath, "Audio", "audioTestSample.mp3")
                     }
                 }
             );

@@ -30,7 +30,7 @@ public class TrajectoryMakerForMoogTest : ManagedMonoBehaviour
         };
 
         var trajectory = LinearTrajectoryGenerator.Generate(settings);
-        SaveToTxt(trajectory, @"C:\Users\Levael\Documents\MOCU-temp-docs\coords.txt");*/
+        SaveToTxt(trajectory, "coords.txt");*/
     }
 
     private void SaveToTxt(DofParameters[] trajectory, string filePath)

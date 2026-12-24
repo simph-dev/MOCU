@@ -13,11 +13,6 @@ namespace ChartsModule
 {
     public class ChartsHandler : ManagedMonoBehaviour
     {
-        // todo: take from config
-        // if you need to specify a specific path. Otherwise, it will save it to a temporary storage, like 'AppData'
-        private string _outputPath = @"C:\Users\Levael\Downloads";
-
-
         private ChartsHostSideBridge _daemon;
 
         // unity components
