@@ -258,6 +258,10 @@ public class CedrusHandler
         {
             string fullExternalAppPath = System.IO.Path.Combine(_streamingAssetsPath, _portFinderAppPath);
 
+            // The daemons are not in git, so a fresh clone has no PortFinder.
+            if (!System.IO.File.Exists(fullExternalAppPath))
+                return FindPortInRegistry(deviceId);
+
             ProcessStartInfo startInfo = new ProcessStartInfo
             {
                 FileName = fullExternalAppPath,
@@ -284,6 +288,30 @@ public class CedrusHandler
             //print($"Error in 'GetCedrusPortName': {ex}");
             return null;
         }
+    }
+
+    /// Windows keeps an entry for every port the device has ever had, so only one
+    /// that exists now counts. `deviceId` looks like "FTDIBUS\VID_0403+PID_6001".
+    private static string FindPortInRegistry(string deviceId)
+    {
+        int separator = deviceId.IndexOf('\\');
+        string bus = deviceId.Substring(0, separator);
+        string device = deviceId.Substring(separator + 1);
+        string[] presentPorts = System.IO.Ports.SerialPort.GetPortNames();
+
+        using var busKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{bus}");
+        if (busKey == null) return null;
+
+        foreach (string deviceName in busKey.GetSubKeyNames())
+        {
+            if (!deviceName.StartsWith(device)) continue;
+
+            using var parameters = busKey.OpenSubKey($@"{deviceName}\0000\Device Parameters");
+            if (parameters?.GetValue("PortName") is string port && Array.IndexOf(presentPorts, port) >= 0)
+                return port;
+        }
+
+        return null;
     }
 
 }
