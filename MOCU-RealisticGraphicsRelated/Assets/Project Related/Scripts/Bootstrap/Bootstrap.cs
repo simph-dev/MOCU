@@ -80,7 +80,6 @@ public class Bootstrap : MonoBehaviour
             //EnsureExperimentHandler(),
             EnsureComponent<TemporalSound>(_gameObject_audio),
             //EnsureComponent<MeshisHandler>(),
-            //EnsureComponent<TemporalResponseHandler>(),
         };
 
 

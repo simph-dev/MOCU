@@ -23,7 +23,6 @@ public class ControllersHandler : ManagedMonoBehaviour
 
         _devices = new List<IControllerDevice>
         {
-            //new CedrusHandler()
         };
     }
 

@@ -12,8 +12,6 @@ MOCU (Moog Oculus Cedrus Unity) is an integrated system designed for the efficie
 
 - **AudioControl**: A separate project for managing everything related to audio. Compiled separately and operates as a daemon.
 
-- **PortFinder**: A tool for identifying device ports by their ID. Also compiled separately and functions as a daemon, facilitating the connection and setup of devices.
-
 ## Getting Started
 
 For researchers and those conducting experiments, MOCU offers a ready-to-use application, fully compiled and available for download and immediate use. This ensures the system can be quickly deployed for research purposes, even without Unity installed on your computer.

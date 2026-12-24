@@ -30,11 +30,6 @@ MOCU-ChartViewer/ChartViewer/bin/
 MOCU-ChartViewer/ChartViewer/obj/
 MOCU-ChartViewer/ChartViewer/ChartViewer.exe
 
-# MOCU-PortFinder
-MOCU-PortFinder/PortFinder/bin/
-MOCU-PortFinder/PortFinder/obj/
-MOCU-PortFinder/PortFinder/PortFinder.exe
-
 # MemoryCaptures can get excessive in size.
 # They also could contain extremely sensitive data
 **/[Mm]emoryCaptures/

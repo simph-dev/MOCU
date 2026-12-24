@@ -54,7 +54,6 @@ public class CustomBuildProcessor : IPreprocessBuildWithReport, IPostprocessBuil
 
         var externalProjectNames= new List<string>() {
             "AudioControl",                                                                                                         // ~/MOCU/AudioControl/AudioControl/AudioControl.csproj
-            "PortFinder",                                                                                                           // ~/MOCU/PortFinder/PortFinder/PortFinder.csproj
             //"MoogControl"                                                                                                         // ~/MOCU/MoogControl/MoogControl/MoogControl.csproj
         };
 

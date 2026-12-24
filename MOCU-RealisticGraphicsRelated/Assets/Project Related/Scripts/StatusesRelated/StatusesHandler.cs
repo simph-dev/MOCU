@@ -10,7 +10,6 @@ using Debug = UnityEngine.Debug;
 
 public class StatusesHandler : ManagedMonoBehaviour
 {
-    //private CedrusHandler _cedrus;
     private UiHandler _uiHandler;
     private InputHandler _inputHandler;
     private VrHandler _vrHandler;
@@ -23,7 +22,6 @@ public class StatusesHandler : ManagedMonoBehaviour
 
     public override void ManagedAwake()
     {
-        //_cedrus = GetComponent<CedrusHandler>();
         _uiHandler = GetComponent<UiHandler>();
         _inputHandler = GetComponent<InputHandler>();
         _vrHandler = GetComponent<VrHandler>();
@@ -40,7 +38,6 @@ public class StatusesHandler : ManagedMonoBehaviour
             //{ "Moog",       (stateTracker: _inputHandler.XRConnectionStatus, visualElement: _uiHandler.mainUiScreen.GetElement("gamepad-status-block"))_uiHandler.mainUiScreen.GetElement("moog-status-block") },
             
             { "VR",     (stateTracker: (IModuleStatusHandler)_vrHandler.XRConnectionStatus, visualElement: (VisualElement)_uiHandler.mainUiScreen.elements.experimentTab.statusesModule.vr) },
-            //{ "Cedrus_old", (stateTracker: _cedrus.stateTracker, visualElement: (VisualElement)_uiHandler.mainUiScreen.elements.experimentTab.statusesModule.cedrus) },
             //{ "Gamepad",    (stateTracker: _inputHandler.GamepadConnectionStatus, visualElement: (VisualElement)_uiHandler.mainUiScreen.elements.experimentTab.statusesModule.gamepad) },
             { "Audio",      (stateTracker: (IModuleStatusHandler) _audioHandler.stateTracker, visualElement: (VisualElement)_uiHandler.mainUiScreen.elements.experimentTab.statusesModule.audio) },
 

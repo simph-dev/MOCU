@@ -16,7 +16,6 @@ namespace RaceExperiment
     {
         private Parameters _parameters;
         private Experiment _experiment;
-        //private TemporalResponseHandler _input;
         private TemporalSound _sound;
         private CrowdSpawner _scene;
         private DebugTabHandler _debugTabHandler;
@@ -54,7 +53,6 @@ namespace RaceExperiment
             _experimentTabHandler = GetComponent<ExperimentTabHandler>();
             _moogHandler = GetComponent<MoogHandler>();
             _input = GetComponent<InputHandler>();
-            //_input = GetComponent<TemporalResponseHandler>();
             _sound = GameObject.Find("Audio").GetComponent<TemporalSound>();
             _scene = GameObject.Find("Script").GetComponent<CrowdSpawner>();
 

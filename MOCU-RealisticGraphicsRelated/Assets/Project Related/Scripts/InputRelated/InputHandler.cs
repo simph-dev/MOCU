@@ -1,6 +1,4 @@
 ﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -9,7 +7,6 @@ public class InputHandler : ManagedMonoBehaviour
 {
     //private InputActionAsset _inputActions;
     private InputLogic      _inputLogic;
-    private CedrusHandler   _cedrus;
     private UiHandler       _ui;
     private ControllersHandler _controller;
 
@@ -24,12 +21,8 @@ public class InputHandler : ManagedMonoBehaviour
     public event Action HeadTotalCalibrationRequest;
     public event Action HeadCalibrationRequest;
     public event Action HeightCalibrationRequest;
-    public event Action CedrusReconnectionRequest;
 
     public event Action ToggleNoise;
-
-    private Task _cedrusTask;
-    private CancellationTokenSource _cts;
 
     //public Dictionary<string, bool> inputDevices;
 
@@ -38,8 +31,6 @@ public class InputHandler : ManagedMonoBehaviour
 
     private InputActions _input;
 
-
-    private float _checkCedrusPortConnectionTimeInterval    = 0.1f; // sec
 
 
     public override void ManagedAwake()
@@ -50,11 +41,7 @@ public class InputHandler : ManagedMonoBehaviour
         //_inputActions = Resources.Load<InputActionAsset>("Inputs/InputActions");    // name of file
         
 
-        _cts = new CancellationTokenSource();
         _input = new();
-        _cedrus = new CedrusHandler();
-        _cedrus.PreInitDevice("Cedrus");
-        _cedrusTask = Task.Run(() => _cedrus.Init(_cts.Token), _cts.Token);
         //inputDevices = new();
 
 
@@ -73,21 +60,12 @@ public class InputHandler : ManagedMonoBehaviour
         _input.Other.CenterHead.performed += _ => HandleHead();
         _input.Other.CenterHead_HorizontalAngle.performed += _ => HandleHeadDirection();
         _input.Other.CenterHead_Height.performed += _ => HandleHeadHeight();
-        _input.Other.ReconnectCedrus.performed += _ => HandleCedrus();
 
         _input.Other.ToggleNoise.performed += _ => HandleNoise();
 
-        /*_cedrus.GotAnswer_Up += HandleUp;
-        _cedrus.GotAnswer_Down += HandleDown;
-        _cedrus.GotAnswer_Left += HandleLeft;
-        _cedrus.GotAnswer_Right += HandleRight;
-        _cedrus.GotSignal_Start += HandleStart;*/
-
         /*_inputActions.FindAction("Other/CenterHead").performed += context => HeadTotalCalibrationRequest?.Invoke();
         _inputActions.FindAction("Other/CenterHead_HorizontalAngle").performed += context => HeadCalibrationRequest?.Invoke();
-        _inputActions.FindAction("Other/CenterHead_Height").performed += context => HeightCalibrationRequest?.Invoke();
-
-        _inputActions.FindAction("Other/ReconnectCedrus").performed += context => CedrusReconnectionRequest?.Invoke();*/
+        _inputActions.FindAction("Other/CenterHead_Height").performed += context => HeightCalibrationRequest?.Invoke();*/
 
         //_inputActionsAsClass = new InputActions();
 
@@ -133,17 +111,7 @@ public class InputHandler : ManagedMonoBehaviour
     }
 
     public override void ManagedOnEnable() => _input.Enable();
-    public override void ManagedOnDisable()
-    {
-        _input.Disable();
-
-        if (_cts != null)
-        {
-            _cts.Cancel(); // Посылаем сигнал всем потокам остановиться
-            _cts.Dispose(); // Освобождаем ресурсы
-            _cts = null;
-        }
-    }
+    public override void ManagedOnDisable() => _input.Disable();
 
     private void HandleUp()
     {
@@ -228,25 +196,8 @@ public class InputHandler : ManagedMonoBehaviour
         HeightCalibrationRequest?.Invoke();
     }
 
-    private async void HandleCedrus()
-    {
-        Debug.Log("Try Repair cedrus");
-        try
-        {
-            // Не обязательно использовать Task.Run, если внутри TryRepair уже есть асинхронные вызовы
-            // Но если вы хотите унести тяжелый TryConnect в поток:
-            await Task.Run(() => _cedrus.TryRepair(), _cts.Token);
-        }
-        catch (Exception ex)
-        {
-            Debug.LogError($"Repair failed: {ex.Message}");
-        }
-    }
-
     /*public override void ManagedStart()
     {
-
-        //StartCoroutine(_cedrus.CheckConnection(_checkCedrusPortConnectionTimeInterval));
 
         // todo later: read flags from config
         *//*foreach (var device in InputSystem.devices)

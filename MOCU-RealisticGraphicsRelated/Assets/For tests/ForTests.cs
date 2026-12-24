@@ -7,7 +7,6 @@ public class ForTests : ManagedMonoBehaviour
 {
     private DebugTabHandler _debugTabHandler;
     private AudioHandler _audioHandler;
-    //private CedrusHandler _cerusHandler;
 
     //private int temp_counter = 0;
 
@@ -15,7 +14,6 @@ public class ForTests : ManagedMonoBehaviour
     {
         _debugTabHandler = GetComponent<DebugTabHandler>();
         _audioHandler = GetComponent<AudioHandler>();
-        //_cerusHandler = GetComponent<CedrusHandler>();
     }
 
     public override void ManagedStart()
