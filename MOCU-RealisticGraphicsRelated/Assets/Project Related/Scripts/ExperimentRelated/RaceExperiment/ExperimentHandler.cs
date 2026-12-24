@@ -44,10 +44,9 @@ namespace RaceExperiment
         {
             _parameters = new Parameters {
                 TrialsNumber = 120,
-                ReferenceDistance = 0,
-                StimulusType = ExperimentStimulusType.VisualVisual,
+                StimulusType = ExperimentStimulusType.CombinedCombined,
                 DistanceMultiplier = 2.5f,
-                BackwardMovementDuration = TimeSpan.FromSeconds(1),
+                MoogEnabled = false,    // VR only: the camera moves, the platform does not
             };
             _experiment = new Experiment(_parameters);
 
@@ -134,8 +133,20 @@ namespace RaceExperiment
             Debug.Log("Head position was calibrated");
         }
 
+        private void MoveMoog(MoveByTrajectoryParameters trajectoryParameters)
+        {
+            if (_parameters.MoogEnabled)
+                _moogHandler.MoveByTrajectory(trajectoryParameters);
+        }
+
         private void EngageMoog()
         {
+            if (!_parameters.MoogEnabled)
+            {
+                _experimentTabHandler.PrintToWarnings("Can't Engage: this run is without the Moog\n");
+                return;
+            }
+
             if (_experimentState != Temporal2IntervalExperimentState.None)
             {
                 _experimentTabHandler.PrintToWarnings("Can't Engage now\n");
@@ -236,7 +247,7 @@ namespace RaceExperiment
                 TrajectoryProfileSettings = new TrajectoryProfileSettings { CDF = new TrajectoryProfileSettings_CDF { Sigmas = 3 } }
             };
 
-            _moogHandler.MoveByTrajectory(trajectoryParameters);
+            MoveMoog(trajectoryParameters);
             yield return new WaitForSeconds(3);
         }
 
@@ -257,7 +268,7 @@ namespace RaceExperiment
                 TrajectoryProfileSettings = new TrajectoryProfileSettings { CDF = new TrajectoryProfileSettings_CDF { Sigmas = 3 } }
             };
 
-            _moogHandler.MoveByTrajectory(trajectoryParameters);
+            MoveMoog(trajectoryParameters);
             yield return new WaitForSeconds(3);
         }
 
@@ -318,7 +329,7 @@ namespace RaceExperiment
                 /*if (_experiment.GetCurrentTrialIndex() == 0)
                     _moogHandler.RecordFeedback(TimeSpan.FromSeconds(10));*/
 
-                _moogHandler.MoveByTrajectory(trajectoryParameters);
+                MoveMoog(trajectoryParameters);
                 yield return new WaitForSeconds((float)_parameters.DelayBetweenMoogAndVr.TotalSeconds);
             }
 
@@ -395,7 +406,7 @@ namespace RaceExperiment
                     TrajectoryProfileSettings = new TrajectoryProfileSettings { CDF = new TrajectoryProfileSettings_CDF { Sigmas = 3 } }
                 };
 
-                _moogHandler.MoveByTrajectory(trajectoryParameters);
+                MoveMoog(trajectoryParameters);
                 yield return new WaitForSeconds((float)_parameters.DelayBetweenMoogAndVr.TotalSeconds);
             }
 
@@ -516,7 +527,7 @@ namespace RaceExperiment
                     TrajectoryProfileSettings = new TrajectoryProfileSettings { CDF = new TrajectoryProfileSettings_CDF { Sigmas = 3 } }
                 };
 
-                _moogHandler.MoveByTrajectory(trajectoryParameters);
+                MoveMoog(trajectoryParameters);
                 yield return new WaitForSeconds((float)_parameters.DelayBetweenMoogAndVr.TotalSeconds);
             }
 
