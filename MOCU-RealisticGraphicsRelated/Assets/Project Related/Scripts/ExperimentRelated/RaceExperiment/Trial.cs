@@ -10,6 +10,10 @@ namespace RaceExperiment
 
         public Polarity DirectionOfChange { get; private set; } = Polarity.Maintain;
         public int Difficulty { get; private set; } = 0;
+
+        /// Seconds from the end of the second interval to the answer: negative for one
+        /// given before the end. Also -1 on a timeout, as in older files, so tell a
+        /// timeout by ReceivedAnswer, not by the sign.
         public float ResponseTime { get; set; } = 0;
 
         public Trial(Ethnicity firstColor, IntervalRole firstType, Polarity direction)

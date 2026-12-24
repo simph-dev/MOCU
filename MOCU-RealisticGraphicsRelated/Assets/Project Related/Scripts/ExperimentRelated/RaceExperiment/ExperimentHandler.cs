@@ -34,6 +34,11 @@ namespace RaceExperiment
         private Vector3 _manualOffset = Vector3.zero;
         private float _yRotationOffset = 0f;
 
+        /// Realtime seconds. Answers open AnswerWindowBeforeEnd before the second
+        /// interval ends; that moment is known only once its movement starts.
+        private float _answersOpenAt = float.PositiveInfinity;
+        private float _answeredAt;
+
 
         public override void ManagedAwake()
         {
@@ -272,6 +277,7 @@ namespace RaceExperiment
                 yield return null;
 
             yield return new WaitForSeconds((float)_parameters.DelayAfterStartSignal.TotalSeconds);
+            _answersOpenAt = float.PositiveInfinity;
             _currentTrial = _experiment.StartTrial();
 
             _trialState = Temporal2IntervalTrialState.FirstInterval;
@@ -406,6 +412,9 @@ namespace RaceExperiment
                 TrajectoryProfileSettings = new TrajectoryProfileSettings { CDF = new TrajectoryProfileSettings_CDF { Sigmas = 3 } }
             });
 
+            _answersOpenAt = Time.realtimeSinceStartup
+                + (float)(_currentTrial.SecondInterval.Duration - _parameters.AnswerWindowBeforeEnd).TotalSeconds;
+
             while (elapsed <= _currentTrial.SecondInterval.Duration)
             {
                 elapsed += TimeSpan.FromSeconds(Time.deltaTime);
@@ -428,26 +437,27 @@ namespace RaceExperiment
             _scene.Hide();
         }
 
+        /// The answer may already be in, from the last AnswerWindowBeforeEnd of the
+        /// second interval.
         private IEnumerator AnswerPhase()
         {
             float timeout = (float)_parameters.TimeToAnswer.TotalSeconds;
-            float elapsed = 0f;
+            float intervalEndedAt = Time.realtimeSinceStartup;
 
-            while (_currentTrial.ReceivedAnswer == TrialAnswer.None && elapsed < timeout)
-            {
-                elapsed += Time.deltaTime;
+            while (_currentTrial.ReceivedAnswer == TrialAnswer.None && Time.realtimeSinceStartup - intervalEndedAt < timeout)
                 yield return null;
-            }
 
-            _currentTrial.ResponseTime = elapsed;
-
-            if (_currentTrial.ReceivedAnswer == TrialAnswer.None && elapsed >= timeout)
+            if (_currentTrial.ReceivedAnswer == TrialAnswer.None)
             {
                 _currentTrial.ResponseTime = -1f;
 
                 _experiment.SetParticipantAnswer(TrialAnswer.Timeout);
                 _sound.PlaySound_AnswerIsLate();
-            }            
+            }
+            else
+            {
+                _currentTrial.ResponseTime = _answeredAt - intervalEndedAt;
+            }
 
             //_experimentTabHandler.PrintToInfo(@$"received answer: {_currentTrial?.ReceivedAnswer}", false);
 
@@ -522,19 +532,22 @@ namespace RaceExperiment
 
         // ................
 
-        private void HandleInput_Up()
+        /// The first answer of the trial counts.
+        private bool AnswersOpen =>
+            _currentTrial != null && _currentTrial.ReceivedAnswer == TrialAnswer.None
+            && (_trialState == Temporal2IntervalTrialState.AnswerPhase
+                || _trialState == Temporal2IntervalTrialState.SecondInterval && Time.realtimeSinceStartup >= _answersOpenAt);
+
+        private void HandleInput_Up() => TakeAnswer(TrialAnswer.SecondInterval);
+
+        private void HandleInput_Down() => TakeAnswer(TrialAnswer.FirstInterval);
+
+        private void TakeAnswer(TrialAnswer answer)
         {
-            if (_trialState != Temporal2IntervalTrialState.AnswerPhase) return;
+            if (!AnswersOpen) return;
 
-            _experiment.SetParticipantAnswer(TrialAnswer.SecondInterval);
-            _sound.PlaySound_GotAnswer();
-        }
-
-        private void HandleInput_Down()
-        {
-            if (_trialState != Temporal2IntervalTrialState.AnswerPhase) return;
-
-            _experiment.SetParticipantAnswer(TrialAnswer.FirstInterval);
+            _answeredAt = Time.realtimeSinceStartup;
+            _experiment.SetParticipantAnswer(answer);
             _sound.PlaySound_GotAnswer();
         }
 

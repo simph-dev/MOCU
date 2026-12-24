@@ -34,6 +34,12 @@ namespace RaceExperiment
         public TimeSpan PauseBetweenSeeingAndMovingDuration { get; set; } = TimeSpan.FromSeconds(0);
         public TimeSpan DelayBeforeStartSound               { get; set; } = TimeSpan.FromSeconds(1.5);
         public TimeSpan DelayAfterStartSignal               { get; set; } = TimeSpan.FromSeconds(0.5);
+        /// Answers are taken from this long before the second interval ends. The
+        /// interval still runs to its end. Zero: only after the end. An interval
+        /// shorter than this takes answers from the start of its movement.
+        public TimeSpan AnswerWindowBeforeEnd               { get; set; } = TimeSpan.FromSeconds(0.5);
+
+        /// From the end of the second interval, however early the answer came.
         public TimeSpan TimeToAnswer                        { get; set; } = TimeSpan.FromSeconds(2);
         public TimeSpan DelayAfterAnswerSignal              { get; set; } = TimeSpan.FromSeconds(0);
 
